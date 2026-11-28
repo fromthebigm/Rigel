@@ -210,7 +210,8 @@ public class BrowserUI {
     private Label     findResult;
     private Listener  keyFilter;
     private int       findSearchGeneration;
-    private Menu      addressSuggestMenu;
+    private OmniboxPopup addressSuggestions;
+    private boolean   suppressAddressSuggestions;
 
     private static class DownloadRecord {
         final long time = System.currentTimeMillis();
@@ -1097,34 +1098,51 @@ public class BrowserUI {
                 SWT.SEARCH | SWT.ICON_SEARCH | SWT.ICON_CANCEL);
         ui.wk.FFMWKWebView.disablePasteButtonOnSwtControl(addressBar);
         ui.wk.FFMWKWebView.disableSearchRecentsOnSwtControl(addressBar);
+        addressSuggestions = new OmniboxPopup(addressBar, this::chooseAddressSuggestion);
         addressBar.setBackground(colAddrBg);
         addressBar.setForeground(colAddrFg);
         addressBar.setFont(fontNav);
         addressBar.setMessage("Search the web or enter a URL");
         setAccessibleName(addressBar, "Address and search");
         addressBar.addListener(SWT.DefaultSelection, e -> {
-            // Enter with no suggestion picked = normal search of the raw text.
+            // Only an explicit arrow-key selection changes Enter's target.
+            // Otherwise Enter always searches/navigates the literal text.
+            OmniboxPopup.Choice picked = addressSuggestions == null
+                    ? null : addressSuggestions.selectedChoice();
             hideAddressSuggestions();
-            commitAddress();
+            if (picked != null) chooseAddressSuggestion(picked);
+            else commitAddress();
         });
         addressBar.addModifyListener(e -> {
-            if (!addressBar.isDisposed()) showAddressSuggestions(addressBar.getText());
+            if (!suppressAddressSuggestions && !addressBar.isDisposed())
+                showAddressSuggestions(addressBar.getText());
         });
         addressBar.addKeyListener(new org.eclipse.swt.events.KeyAdapter() {
             @Override public void keyPressed(org.eclipse.swt.events.KeyEvent e) {
-                // Alt+Down: recent-history dropdown over the address bar.
-                if (e.keyCode == SWT.ARROW_DOWN && (e.stateMask & SWT.ALT) != 0) { hideAddressSuggestions(); showHistoryMenu(); }
+                if (e.keyCode == SWT.ARROW_DOWN && (e.stateMask & SWT.ALT) != 0) {
+                    hideAddressSuggestions(); showHistoryMenu(); e.doit = false; return;
+                }
+                if (addressSuggestions != null && addressSuggestions.isVisible()) {
+                    if (e.keyCode == SWT.ARROW_DOWN) { addressSuggestions.moveSelection(1); e.doit = false; }
+                    else if (e.keyCode == SWT.ARROW_UP) { addressSuggestions.moveSelection(-1); e.doit = false; }
+                    else if (e.keyCode == SWT.ESC) { hideAddressSuggestions(); e.doit = false; }
+                }
             }
         });
         addressBar.addFocusListener(new FocusAdapter() {
             @Override public void focusGained(FocusEvent e) {
-                addressBar.selectAll();
+                // Cmd+L still select-all's explicitly. Focus changes caused by
+                // the suggestion surface must never select/overwrite typing.
             }
 
             @Override public void focusLost(FocusEvent e) {
-                hideAddressSuggestions();
-                if (!addressBar.isDisposed())
-                    addressBar.setText(displayAddress(currentUrl()));
+                // Give a real row-click callback time to run before dismissing;
+                // do not replace the user's text with the current page URL.
+                Display display = addressBar.getDisplay();
+                if (!display.isDisposed()) display.timerExec(150, () -> {
+                    if (addressBar == null || addressBar.isDisposed()) return;
+                    if (display.getFocusControl() != addressBar) hideAddressSuggestions();
+                });
             }
         });
         return addressBar;
@@ -3837,65 +3855,61 @@ public class BrowserUI {
     // ── Address bar ──────────────────────────────────────────────────────────
 
     private void commitAddress() {
+        hideAddressSuggestions();
         String typed = addressBar == null ? "" : addressBar.getText();
         // NO history/title autofill: "hi" must search Google for hi, and
         // "chatgpt" must search Google for chatgpt — never jump to an old
         // history entry or conversation. What you type is what you get.
         String url = resolveAddressInput(typed);
         if (url != null) {
-            addressBar.setText(displayAddress(url));
+            setAddressTextWithoutSuggestions(displayAddress(url));
             tabManager.navigate(url);
             tabManager.focusActiveBrowser();
         }
     }
 
-    private void hideAddressSuggestions() {
-        if (addressSuggestMenu != null && !addressSuggestMenu.isDisposed()) addressSuggestMenu.dispose();
-        addressSuggestMenu = null;
+    private void setAddressTextWithoutSuggestions(String text) {
+        if (addressBar == null || addressBar.isDisposed()) return;
+        suppressAddressSuggestions = true;
+        try { addressBar.setText(text == null ? "" : text); }
+        finally { suppressAddressSuggestions = false; }
     }
 
-    /** Dropdown of history entries matching the typed text. Picking a row
-     *  navigates there; ignoring the dropdown and pressing Enter falls through
-     *  to commitAddress(), which searches the raw typed text. */
-    private void showAddressSuggestions(String typed) {
-        if (addressBar == null || addressBar.isDisposed()) return;
-        if (typed == null || typed.isBlank()) { hideAddressSuggestions(); return; }
-        String q = typed.toLowerCase();
-        java.util.List<config.History.Entry> matches = new java.util.ArrayList<>();
-        for (config.History.Entry e : historyEntries()) {
-            String hay = ((e.title == null ? "" : e.title) + " " + (e.url == null ? "" : e.url)).toLowerCase();
-            if (hay.contains(q)) matches.add(e);
-            if (matches.size() >= 8) break;
-        }
+    private void hideAddressSuggestions() {
+        if (addressSuggestions != null) addressSuggestions.hide();
+    }
+
+    private void chooseAddressSuggestion(OmniboxPopup.Choice choice) {
+        if (choice == null) return;
         hideAddressSuggestions();
-        if (matches.isEmpty()) return;
-        Menu menu = new Menu(addressBar.getShell(), SWT.POP_UP);
-        menu.addListener(SWT.Hide, e -> {
-            if (menu == addressSuggestMenu) { menu.dispose(); addressSuggestMenu = null; }
-        });
-        for (config.History.Entry e : matches) {
-            String url = e.url == null ? "" : e.url;
-            String label = (e.title == null || e.title.isBlank()) ? url : e.title + "  (" + url + ")";
-            MenuItem item = new MenuItem(menu, SWT.NONE);
-            item.setText(label);
-            item.addSelectionListener(new org.eclipse.swt.events.SelectionAdapter() {
-                @Override public void widgetSelected(org.eclipse.swt.events.SelectionEvent se) {
-                    hideAddressSuggestions();
-                    if (addressBar != null && !addressBar.isDisposed()) addressBar.setText(displayAddress(url));
-                    String nav = resolveAddressInput(url);
-                    if (nav != null) {
-                        tabManager.navigate(nav);
-                        tabManager.focusActiveBrowser();
-                    }
-                }
-            });
-        }
-        addressBar.setMenu(menu);
-        org.eclipse.swt.graphics.Rectangle b = addressBar.getBounds();
-        org.eclipse.swt.graphics.Point p = addressBar.toDisplay(0, b.height);
-        menu.setLocation(p.x, p.y);
-        menu.setVisible(true);
-        addressSuggestMenu = menu;
+        if (choice.search()) { commitAddress(); return; }
+        String url = choice.url();
+        if (url == null || url.isBlank() || tabManager == null) return;
+        setAddressTextWithoutSuggestions(displayAddress(url));
+        tabManager.navigate(url);
+        tabManager.focusActiveBrowser();
+    }
+
+    /** Ranked local suggestions, displayed without ever taking keyboard focus.
+     *  The first row is always a literal web search; history/bookmarks are
+     *  optional choices rather than an implicit autofill navigation. */
+    private void showAddressSuggestions(String typed) {
+        if (addressBar == null || addressBar.isDisposed() || addressSuggestions == null) return;
+        if (typed == null || typed.isBlank()) { hideAddressSuggestions(); return; }
+        java.util.List<OmniboxSuggestions.Item> candidates = new java.util.ArrayList<>();
+        for (config.History.Entry e : historyEntries())
+            candidates.add(new OmniboxSuggestions.Item(e.title, e.url, e.time, false));
+        if (bookmarks != null) for (config.Bookmarks.Entry e : bookmarks.all())
+            candidates.add(new OmniboxSuggestions.Item(e.title, e.url, Long.MAX_VALUE, true));
+        var ranked = OmniboxSuggestions.rank(typed, candidates, 8);
+        String engine = settings == null ? "Google" : switch (settings.getSearchEngineId()) {
+            case "bing" -> "Bing";
+            case "ddg" -> "DuckDuckGo";
+            case "brave" -> "Brave";
+            case "custom" -> "the web";
+            default -> "Google";
+        };
+        addressSuggestions.show(typed, engine, ranked);
     }
 
     /** Alt+Down on the address bar: dropdown of recent history (≤10), Enter
@@ -3916,7 +3930,7 @@ public class BrowserUI {
             item.addSelectionListener(new org.eclipse.swt.events.SelectionAdapter() {
                 @Override public void widgetSelected(org.eclipse.swt.events.SelectionEvent se) {
                     if (addressBar == null || addressBar.isDisposed()) return;
-                    addressBar.setText(displayAddress(url));
+                    setAddressTextWithoutSuggestions(displayAddress(url));
                     String nav = resolveAddressInput(addressBar.getText());
                     if (nav != null) {
                         tabManager.navigate(nav);
@@ -4043,6 +4057,35 @@ public class BrowserUI {
 
         if (e.keyCode == SWT.F11) {
             if (isFullscreen) exitFullscreen(); else enterFullscreen();
+            e.doit = false;
+            return;
+        }
+
+        // Chrome navigation parity: F6 focuses the omnibox (and selects for
+        // replacement), Shift+F6 returns to page content, Cmd+Option+Arrows
+        // switch tabs, and Cmd+Shift+A opens the explicit tab overview.
+        if (e.keyCode == SWT.F6) {
+            if (shift) tabManager.focusActiveBrowser();
+            else {
+                if (isFullscreen) exitFullscreen();
+                addressBar.setFocus();
+                addressBar.selectAll();
+            }
+            e.doit = false;
+            return;
+        }
+        if (cmd && alt && !shift && (e.keyCode == SWT.ARROW_LEFT || e.keyCode == SWT.ARROW_RIGHT)) {
+            tabManager.cycleTabs(e.keyCode == SWT.ARROW_LEFT ? -1 : 1);
+            e.doit = false;
+            return;
+        }
+        if (cmd && shift && key(e, 'a')) {
+            showTabOverview(addressBar);
+            e.doit = false;
+            return;
+        }
+        if (cmd && alt && key(e, 'b')) {
+            showBookmarksDialog();
             e.doit = false;
             return;
         }

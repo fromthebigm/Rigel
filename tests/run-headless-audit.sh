@@ -54,6 +54,22 @@ if grep -n 'ObjC\.block(.*ObjC.GLOBAL\|ObjC\.block($' src/ui/wk/FFMWKWebView.jav
   echo "FAIL: permanent GLOBAL completion block" >&2
   exit 1
 fi
+# Omnibox suggestions must never be a focus-stealing SWT popup Menu.
+if sed -n '/private void showAddressSuggestions/,/^    }/p' src/ui/BrowserUI.java | grep -q 'new Menu'; then
+  echo "FAIL: omnibox uses focus-stealing Menu" >&2
+  exit 1
+fi
+grep -q 'SWT.NO_BACKGROUND | SWT.NO_FOCUS | SWT.DOUBLE_BUFFERED' src/ui/OmniboxPopup.java || {
+  echo "FAIL: omnibox is not an in-window NO_FOCUS surface" >&2; exit 1;
+}
+if grep -q 'new Shell(display' src/ui/OmniboxPopup.java; then
+  echo "FAIL: omnibox creates a separate native window" >&2; exit 1;
+fi
+# Chrome navigation parity guards.
+grep -q 'e.keyCode == SWT.F6' src/ui/BrowserUI.java || { echo "FAIL: F6 omnibox focus missing" >&2; exit 1; }
+grep -q 'e.keyCode == SWT.ARROW_LEFT || e.keyCode == SWT.ARROW_RIGHT' src/ui/BrowserUI.java || {
+  echo "FAIL: Cmd+Option+Arrow tab switching missing" >&2; exit 1;
+}
 # Identity must be Google Chrome for the menu bar/Dock name, and the launcher
 # must run through java — no Rigel.app executable bundle.
 grep -q 'Google Chrome' src/RigelApp.java || { echo "FAIL: Rigel identity is not Google Chrome" >&2; exit 1; }
