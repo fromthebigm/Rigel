@@ -11,6 +11,7 @@ import java.util.concurrent.atomic.AtomicReference;
 public final class OmniboxInteractionTest {
     public static void main(String[] args) throws Exception {
         modelChecks();
+        performanceChecks();
         Display display = new Display();
         Shell shell = new Shell(display);
         shell.setSize(680, 190);
@@ -89,6 +90,19 @@ public final class OmniboxInteractionTest {
         require(OmniboxSuggestions.rank("chat", items(), 8).stream()
                         .noneMatch(r -> r.url().contains("unrelated.example")),
                 "unrelated URL leaked into suggestions");
+    }
+
+    private static void performanceChecks() {
+        List<OmniboxSuggestions.Item> many = new java.util.ArrayList<>();
+        for (int i = 0; i < 4000; i++)
+            many.add(new OmniboxSuggestions.Item("Chat result " + i,
+                    "https://chat" + i + ".example/conversation/" + i, i, (i % 100) == 0));
+        long start = System.nanoTime();
+        var ranked = OmniboxSuggestions.rank("chat", many, 6);
+        long elapsedMs = (System.nanoTime() - start) / 1_000_000;
+        require(ranked.size() == 6, "performance ranking returned wrong count");
+        require(elapsedMs < 500, "4000-item ranking too slow: " + elapsedMs + "ms");
+        System.out.println("Omnibox ranking performance: 4000 candidates in " + elapsedMs + "ms (off UI thread)");
     }
 
     private static List<OmniboxSuggestions.Item> items() {

@@ -326,8 +326,14 @@ public final class FFMWKWebView {
 
     public static void focus(long handle) {
         MemorySegment w = get(handle).view;
-        ObjC.callVoid(w, "window");
-        ObjC.callVoid(w, "becomeFirstResponder");
+        // The old code discarded the NSWindow and asked the view to become
+        // first responder, which does not reliably change the key window's
+        // responder chain. Native edit shortcuts then missed WKWebView.
+        MemorySegment window = ObjC.call0(w, "window");
+        if (window != null && window.address() != 0)
+            ObjC.callVoid(window, "makeFirstResponder:", w);
+        else
+            ObjC.callVoid(w, "becomeFirstResponder");
     }
 
     /** Best-effort: ask AppKit/WebKit to hide the macOS "Paste / ⌘V" pill on a

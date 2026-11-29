@@ -39,6 +39,7 @@ public final class GlassFFM {
                     FunctionDescriptor.ofVoid(ValueLayout.ADDRESS, ValueLayout.ADDRESS,
                             ValueLayout.ADDRESS, ValueLayout.JAVA_LONG));
             insert.invoke(content, ObjC.sel("insertSubview:atIndex:"), effect, 0L);
+            ObjC.callVoid(effect, "release"); // contentView retains the inserted view
             return true;
         } catch (Throwable t) {
             return false;

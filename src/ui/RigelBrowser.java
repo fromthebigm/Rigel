@@ -291,6 +291,49 @@ public final class RigelBrowser extends Composite {
         return execute("try{document.execCommand('" + action.command + "');}catch(e){}");
     }
 
+    /** Immediate plain-text paste for WK on an unbundled Java responder path.
+     *  execCommand('paste') is blocked and Cocoa may show a separate Paste
+     *  affordance; inserting clipboard text locally avoids both. */
+    public boolean pastePlainText(String text) {
+        if (text == null || isDisposed()) return false;
+        String script = "(function(){var text=" + jsLiteral(text) + ";"
+                + "var el=document.activeElement;if(!el)return false;"
+                + "try{var before=new InputEvent('beforeinput',{bubbles:true,cancelable:true,"
+                + "inputType:'insertFromPaste',data:text});if(!el.dispatchEvent(before))return false;}catch(e){}"
+                + "if((el.tagName==='TEXTAREA'||el.tagName==='INPUT')&&!el.readOnly&&!el.disabled){"
+                + "try{var s=el.selectionStart,en=el.selectionEnd;"
+                + "if(typeof s!=='number')s=el.value.length;if(typeof en!=='number')en=s;"
+                + "el.setRangeText(text,s,en,'end');"
+                + "}catch(e){el.value+=text;}"
+                + "try{el.dispatchEvent(new InputEvent('input',{bubbles:true,"
+                + "inputType:'insertFromPaste',data:text}));}catch(e){el.dispatchEvent(new Event('input',{bubbles:true}));}"
+                + "return true;}"
+                + "if(el.isContentEditable){try{return document.execCommand('insertText',false,text);}catch(e){return false;}}"
+                + "return false;})()";
+        return execute(script);
+    }
+
+    private static String jsLiteral(String value) {
+        StringBuilder out = new StringBuilder(value.length() + 16).append('"');
+        for (int i = 0; i < value.length(); i++) {
+            char c = value.charAt(i);
+            switch (c) {
+                case '"' -> out.append("\\\"");
+                case '\\' -> out.append("\\\\");
+                case '\n' -> out.append("\\n");
+                case '\r' -> out.append("\\r");
+                case '\t' -> out.append("\\t");
+                case '\u2028' -> out.append("\\u2028");
+                case '\u2029' -> out.append("\\u2029");
+                default -> {
+                    if (c < 0x20) out.append(String.format("\\u%04x", (int) c));
+                    else out.append(c);
+                }
+            }
+        }
+        return out.append('"').toString();
+    }
+
     public void evaluateAsync(String javascript, BiConsumer<Object, Throwable> completion) {
         if (backend == Backend.WKWEBVIEW) {
             String wrapped = "(function(){" + javascript + "})()";

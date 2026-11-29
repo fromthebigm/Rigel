@@ -211,7 +211,18 @@ public class BrowserUI {
     private Listener  keyFilter;
     private int       findSearchGeneration;
     private OmniboxPopup addressSuggestions;
-    private boolean   suppressAddressSuggestions;
+    private static final java.util.concurrent.ExecutorService OMNIBOX_RANKER =
+            java.util.concurrent.Executors.newSingleThreadExecutor(r -> {
+                Thread t = new Thread(r, "rigel-omnibox-ranker");
+                t.setDaemon(true);
+                return t;
+            });
+    private volatile int addressSuggestionGeneration;
+    private java.util.List<OmniboxSuggestions.Item> addressCandidateSnapshot = java.util.List.of();
+    private long addressCandidateSnapshotAt;
+    private Runnable addressSuggestionShowTimer;
+    private Runnable addressSuggestionHideTimer;
+    private Listener addressDismissFilter;
 
     private static class DownloadRecord {
         final long time = System.currentTimeMillis();
@@ -366,6 +377,7 @@ public class BrowserUI {
             }
 
             @Override public void shellDeactivated(ShellEvent e) {
+                hideAddressSuggestions();
                 if (tabManager != null) tabManager.setAppActive(false);
             }
         });
@@ -394,6 +406,9 @@ public class BrowserUI {
             hideAddressSuggestions();
             cancelTabDrag();
             if (keyFilter != null && !display.isDisposed()) display.removeFilter(SWT.KeyDown, keyFilter);
+            if (addressDismissFilter != null && !display.isDisposed())
+                display.removeFilter(SWT.MouseDown, addressDismissFilter);
+            addressDismissFilter = null;
             if (tabManager != null) tabManager.shutdown();
             if (display.getData(DATA_ACTIVE_WINDOW) == this) display.setData(DATA_ACTIVE_WINDOW, null);
             Runnable closed = windowClosedAction;
@@ -1113,20 +1128,21 @@ public class BrowserUI {
             if (picked != null) chooseAddressSuggestion(picked);
             else commitAddress();
         });
-        addressBar.addModifyListener(e -> {
-            if (!suppressAddressSuggestions && !addressBar.isDisposed())
-                showAddressSuggestions(addressBar.getText());
-        });
+        // No ModifyListener: navigation/bookmark/programmatic setText must never
+        // reopen the overlay. Only actual edit keys below schedule suggestions.
         addressBar.addKeyListener(new org.eclipse.swt.events.KeyAdapter() {
             @Override public void keyPressed(org.eclipse.swt.events.KeyEvent e) {
+                if (e.keyCode == SWT.ESC) { hideAddressSuggestions(); e.doit = false; return; }
                 if (e.keyCode == SWT.ARROW_DOWN && (e.stateMask & SWT.ALT) != 0) {
                     hideAddressSuggestions(); showHistoryMenu(); e.doit = false; return;
                 }
                 if (addressSuggestions != null && addressSuggestions.isVisible()) {
                     if (e.keyCode == SWT.ARROW_DOWN) { addressSuggestions.moveSelection(1); e.doit = false; }
                     else if (e.keyCode == SWT.ARROW_UP) { addressSuggestions.moveSelection(-1); e.doit = false; }
-                    else if (e.keyCode == SWT.ESC) { hideAddressSuggestions(); e.doit = false; }
                 }
+            }
+            @Override public void keyReleased(org.eclipse.swt.events.KeyEvent e) {
+                if (isAddressEditKey(e)) showAddressSuggestions(addressBar.getText());
             }
         });
         addressBar.addFocusListener(new FocusAdapter() {
@@ -1136,15 +1152,21 @@ public class BrowserUI {
             }
 
             @Override public void focusLost(FocusEvent e) {
-                // Give a real row-click callback time to run before dismissing;
-                // do not replace the user's text with the current page URL.
+                // Give a row-click callback a short chance to run; never replace
+                // the user's text with the current page URL.
                 Display display = addressBar.getDisplay();
-                if (!display.isDisposed()) display.timerExec(150, () -> {
+                if (!display.isDisposed()) display.timerExec(80, () -> {
                     if (addressBar == null || addressBar.isDisposed()) return;
                     if (display.getFocusControl() != addressBar) hideAddressSuggestions();
                 });
             }
         });
+        addressDismissFilter = event -> {
+            if (addressSuggestions == null || !addressSuggestions.isVisible()) return;
+            if (event.widget == addressBar || addressSuggestions.owns(event.widget)) return;
+            hideAddressSuggestions();
+        };
+        parent.getDisplay().addFilter(SWT.MouseDown, addressDismissFilter);
         return addressBar;
     }
 
@@ -2111,7 +2133,9 @@ public class BrowserUI {
         control.addMouseListener(new MouseAdapter() {
             @Override public void mouseDown(MouseEvent e) {
                 if (e.button == 1) {
-                    control.setFocus();
+                    // Mouse selection/drag must not move keyboard focus from
+                    // the page to a decorative Canvas. switchTo() restores
+                    // page focus for a plain click; drags stay in the strip.
                     armTabDrag(control, tab);
                 }
             }
@@ -2210,7 +2234,9 @@ public class BrowserUI {
         control.addMouseListener(new MouseAdapter() {
             @Override public void mouseDown(MouseEvent e) {
                 if (e.button == 1) {
-                    control.setFocus();
+                    // Mouse selection/drag must not move keyboard focus from
+                    // the page to a decorative Canvas. switchTo() restores
+                    // page focus for a plain click; drags stay in the strip.
                     armTabDrag(control, tab);
                 }
             }
@@ -2327,6 +2353,7 @@ public class BrowserUI {
     }
 
     public void onActiveTabChanged() {
+        hideAddressSuggestions();
         int generation = ++findSearchGeneration;
         if (findBar == null || findBar.isDisposed() || findField == null
                 || findField.isDisposed() || findResult == null || findResult.isDisposed()) return;
@@ -2520,13 +2547,17 @@ public class BrowserUI {
         editHeader.setText("Edit");
         Menu edit = new Menu(shell, SWT.DROP_DOWN);
         editHeader.setMenu(edit);
-        addMenuItem(edit, "Cut", SWT.MOD1 | 'X', () -> performEditAction(RigelBrowser.EditAction.CUT));
-        addMenuItem(edit, "Copy", SWT.MOD1 | 'C', () -> performEditAction(RigelBrowser.EditAction.COPY));
-        addMenuItem(edit, "Paste", SWT.MOD1 | 'V', () -> performEditAction(RigelBrowser.EditAction.PASTE));
-        addMenuItem(edit, "Select All", SWT.MOD1 | 'A', () -> performEditAction(RigelBrowser.EditAction.SELECT_ALL));
+        // Native edit keys must reach the focused SWT field/WKWebView, not a
+        // Java menu callback. Assigning Cmd+V here was the remaining reason
+        // paste fell into execCommand and showed a separate Paste affordance.
+        // Menu items stay clickable; Cocoa/WebKit owns their key equivalents.
+        addMenuItem(edit, "Cut", 0, () -> performEditAction(RigelBrowser.EditAction.CUT));
+        addMenuItem(edit, "Copy", 0, () -> performEditAction(RigelBrowser.EditAction.COPY));
+        addMenuItem(edit, "Paste", 0, () -> performEditAction(RigelBrowser.EditAction.PASTE));
+        addMenuItem(edit, "Select All", 0, () -> performEditAction(RigelBrowser.EditAction.SELECT_ALL));
         new MenuItem(edit, SWT.SEPARATOR);
-        addMenuItem(edit, "Undo", SWT.MOD1 | 'Z', () -> performEditAction(RigelBrowser.EditAction.UNDO));
-        addMenuItem(edit, "Redo", SWT.MOD1 | SWT.SHIFT | 'Z', () -> performEditAction(RigelBrowser.EditAction.REDO));
+        addMenuItem(edit, "Undo", 0, () -> performEditAction(RigelBrowser.EditAction.UNDO));
+        addMenuItem(edit, "Redo", 0, () -> performEditAction(RigelBrowser.EditAction.REDO));
         addMenuItem(edit, "Copy Page URL", SWT.MOD1 | SWT.SHIFT | 'C', () -> copyToClipboard(currentUrl()));
         addMenuItem(edit, "Find...", SWT.MOD1 | 'F', this::showFindBar);
         addMenuItem(edit, "Find Next", SWT.MOD1 | 'G', () -> {
@@ -2748,15 +2779,26 @@ public class BrowserUI {
         RigelBrowser active = tabManager == null ? null : tabManager.getActiveBrowser();
         if (active == null || active.isDisposed()) return;
         active.setFocus();
-        active.performEditAction(action);
+        if (action == RigelBrowser.EditAction.PASTE) active.pastePlainText(readClipboardText());
+        else active.performEditAction(action);
+    }
+
+    private String readClipboardText() {
+        if (shell == null || shell.isDisposed()) return "";
+        Clipboard clipboard = new Clipboard(shell.getDisplay());
+        try {
+            Object value = clipboard.getContents(TextTransfer.getInstance());
+            return value == null ? "" : value.toString();
+        } catch (Throwable ignored) { return ""; }
+        finally { clipboard.dispose(); }
     }
 
     private boolean performTextEditAction(Control focus, RigelBrowser.EditAction action) {
         if (!(focus instanceof Text text) || text.isDisposed()) return false;
         switch (action) {
-            case CUT -> text.cut();
+            case CUT -> { text.cut(); if (text == addressBar) showAddressSuggestions(text.getText()); }
             case COPY -> text.copy();
-            case PASTE -> text.paste();
+            case PASTE -> { text.paste(); if (text == addressBar) showAddressSuggestions(text.getText()); }
             case SELECT_ALL -> text.selectAll();
             case UNDO, REDO, DELETE -> { } // SWT Text handles undo itself
         }
@@ -3806,6 +3848,7 @@ public class BrowserUI {
     }
 
     void onBrowserNavigating(RigelBrowser browser) {
+        hideAddressSuggestions();
         if (isFullscreen && browser != null && browser == fullscreenOwner)
             exitFullscreenInternal(true, true);
     }
@@ -3870,12 +3913,12 @@ public class BrowserUI {
 
     private void setAddressTextWithoutSuggestions(String text) {
         if (addressBar == null || addressBar.isDisposed()) return;
-        suppressAddressSuggestions = true;
-        try { addressBar.setText(text == null ? "" : text); }
-        finally { suppressAddressSuggestions = false; }
+        addressBar.setText(text == null ? "" : text);
     }
 
     private void hideAddressSuggestions() {
+        addressSuggestionGeneration++;
+        cancelAddressSuggestionTimers();
         if (addressSuggestions != null) addressSuggestions.hide();
     }
 
@@ -3890,18 +3933,35 @@ public class BrowserUI {
         tabManager.focusActiveBrowser();
     }
 
-    /** Ranked local suggestions, displayed without ever taking keyboard focus.
-     *  The first row is always a literal web search; history/bookmarks are
-     *  optional choices rather than an implicit autofill navigation. */
+    private static boolean isAddressEditKey(org.eclipse.swt.events.KeyEvent e) {
+        if (e.keyCode == SWT.BS || e.keyCode == SWT.DEL) return true;
+        boolean command = (e.stateMask & SWT.MOD1) != 0;
+        if (command) return e.character == 'v' || e.character == 'V'
+                || e.character == 'x' || e.character == 'X';
+        if ((e.stateMask & (SWT.CTRL | SWT.ALT)) != 0) return false;
+        return e.character >= 32 && e.character != 0x7f && e.keyCode != SWT.TAB;
+    }
+
+    /** Debounce actual user edits; rank off-thread; auto-hide after inactivity.
+     *  Generations make late results harmless when typing/navigation has moved on. */
     private void showAddressSuggestions(String typed) {
-        if (addressBar == null || addressBar.isDisposed() || addressSuggestions == null) return;
-        if (typed == null || typed.isBlank()) { hideAddressSuggestions(); return; }
-        java.util.List<OmniboxSuggestions.Item> candidates = new java.util.ArrayList<>();
-        for (config.History.Entry e : historyEntries())
-            candidates.add(new OmniboxSuggestions.Item(e.title, e.url, e.time, false));
-        if (bookmarks != null) for (config.Bookmarks.Entry e : bookmarks.all())
-            candidates.add(new OmniboxSuggestions.Item(e.title, e.url, Long.MAX_VALUE, true));
-        var ranked = OmniboxSuggestions.rank(typed, candidates, 8);
+        if (addressBar == null || addressBar.isDisposed() || addressSuggestions == null
+                || !addressBar.isFocusControl()) { hideAddressSuggestions(); return; }
+        int generation = ++addressSuggestionGeneration;
+        cancelAddressSuggestionTimers();
+        if (typed == null || typed.isBlank()) { addressSuggestions.hide(); return; }
+        Display display = addressBar.getDisplay();
+        addressSuggestionShowTimer = () -> {
+            if (generation == addressSuggestionGeneration) rankAddressSuggestions(generation, typed);
+        };
+        addressSuggestionHideTimer = this::hideAddressSuggestions;
+        display.timerExec(90, addressSuggestionShowTimer);
+        display.timerExec(1_400, addressSuggestionHideTimer);
+    }
+
+    private void rankAddressSuggestions(int generation, String typed) {
+        if (generation != addressSuggestionGeneration || addressBar == null || addressBar.isDisposed()) return;
+        java.util.List<OmniboxSuggestions.Item> candidates = addressCandidates();
         String engine = settings == null ? "Google" : switch (settings.getSearchEngineId()) {
             case "bing" -> "Bing";
             case "ddg" -> "DuckDuckGo";
@@ -3909,7 +3969,43 @@ public class BrowserUI {
             case "custom" -> "the web";
             default -> "Google";
         };
-        addressSuggestions.show(typed, engine, ranked);
+        Display display = addressBar.getDisplay();
+        OMNIBOX_RANKER.execute(() -> {
+            if (generation != addressSuggestionGeneration) return;
+            var ranked = OmniboxSuggestions.rank(typed, candidates, 6);
+            if (generation != addressSuggestionGeneration || display.isDisposed()) return;
+            display.asyncExec(() -> {
+                if (generation != addressSuggestionGeneration || addressBar == null
+                        || addressBar.isDisposed() || !addressBar.isFocusControl()
+                        || !typed.equals(addressBar.getText())) return;
+                addressSuggestions.show(typed, engine, ranked);
+            });
+        });
+    }
+
+    /** Rebuild the immutable local candidate snapshot at most every 15 s, not
+     *  on every keystroke. History/bookmark writes remain off this hot path. */
+    private java.util.List<OmniboxSuggestions.Item> addressCandidates() {
+        long now = System.nanoTime();
+        if (addressCandidateSnapshotAt != 0 && now - addressCandidateSnapshotAt < 15_000_000_000L)
+            return addressCandidateSnapshot;
+        java.util.List<OmniboxSuggestions.Item> candidates = new java.util.ArrayList<>();
+        for (config.History.Entry e : historyEntries())
+            candidates.add(new OmniboxSuggestions.Item(e.title, e.url, e.time, false));
+        if (bookmarks != null) for (config.Bookmarks.Entry e : bookmarks.all())
+            candidates.add(new OmniboxSuggestions.Item(e.title, e.url, Long.MAX_VALUE, true));
+        addressCandidateSnapshot = java.util.List.copyOf(candidates);
+        addressCandidateSnapshotAt = now;
+        return addressCandidateSnapshot;
+    }
+
+    private void cancelAddressSuggestionTimers() {
+        if (addressBar == null || addressBar.isDisposed()) return;
+        Display display = addressBar.getDisplay();
+        if (addressSuggestionShowTimer != null) display.timerExec(-1, addressSuggestionShowTimer);
+        if (addressSuggestionHideTimer != null) display.timerExec(-1, addressSuggestionHideTimer);
+        addressSuggestionShowTimer = null;
+        addressSuggestionHideTimer = null;
     }
 
     /** Alt+Down on the address bar: dropdown of recent history (≤10), Enter
@@ -4111,6 +4207,21 @@ public class BrowserUI {
         }
 
         if (!cmd) return;
+        // WK on a bare Java NSResponder chain does not consistently deliver
+        // native paste. Use the immediate local insertion path for the page;
+        // SWT text fields keep their native paste behavior.
+        if (!shift && !alt && key(e, 'v')) {
+            Control focus = shell.getDisplay().getFocusControl();
+            if (!(focus instanceof Text)) {
+                RigelBrowser active = tabManager.getActiveBrowser();
+                if (active != null && !active.isDisposed()) {
+                    active.setFocus();
+                    active.pastePlainText(readClipboardText());
+                }
+                e.doit = false;
+                return;
+            }
+        }
         boolean handled = true;
 
         if (key(e, 'n') && !shift) {

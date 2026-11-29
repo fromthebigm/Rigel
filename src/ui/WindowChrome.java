@@ -40,7 +40,10 @@ public final class WindowChrome {
             SET_INT.invoke(window, sel("setStyleMask:"), mask | (1 << 15));
             SET_BOOL.invoke(window, sel("setTitlebarAppearsTransparent:"), true);
             SET_BOOL.invoke(window, sel("setOpaque:"), false);
-            SET_BOOL.invoke(window, sel("setMovableByWindowBackground:"), true);
+            // Tab strips and web content are draggable UI, not window-
+            // background. Cocoa otherwise consumes their drag as a whole-
+            // window move before Rigel's reorder/tear-off logic can run.
+            SET_BOOL.invoke(window, sel("setMovableByWindowBackground:"), false);
             MemorySegment clear = (MemorySegment) SEND0.invoke(
                     (MemorySegment) CLS.invoke(alloc("NSColor")), sel("clearColor"));
             SEND1.invoke(window, sel("setBackgroundColor:"), clear);

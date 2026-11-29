@@ -65,6 +65,26 @@ grep -q 'SWT.NO_BACKGROUND | SWT.NO_FOCUS | SWT.DOUBLE_BUFFERED' src/ui/OmniboxP
 if grep -q 'new Shell(display' src/ui/OmniboxPopup.java; then
   echo "FAIL: omnibox creates a separate native window" >&2; exit 1;
 fi
+# Suggestions are user-edit driven and auto-hide; no programmatic Modify reopen.
+if grep -q 'addressBar.addModifyListener' src/ui/BrowserUI.java; then
+  echo "FAIL: omnibox reopens on programmatic Modify" >&2; exit 1;
+fi
+grep -q 'display.timerExec(1_400, addressSuggestionHideTimer)' src/ui/BrowserUI.java || {
+  echo "FAIL: omnibox inactivity auto-hide missing" >&2; exit 1;
+}
+grep -q 'OMNIBOX_RANKER.execute' src/ui/BrowserUI.java || {
+  echo "FAIL: omnibox ranking moved back onto UI thread" >&2; exit 1;
+}
+# Native editing and tab-drag ownership guards.
+grep -q 'active.pastePlainText(readClipboardText())' src/ui/BrowserUI.java || {
+  echo "FAIL: immediate WK paste fallback missing" >&2; exit 1;
+}
+grep -q 'addMenuItem(edit, "Paste", 0' src/ui/BrowserUI.java || {
+  echo "FAIL: Edit menu still intercepts native Cmd+V" >&2; exit 1;
+}
+grep -q 'setMovableByWindowBackground:"), false' src/ui/WindowChrome.java || {
+  echo "FAIL: Cocoa window background dragging can hijack tabs" >&2; exit 1;
+}
 # Chrome navigation parity guards.
 grep -q 'e.keyCode == SWT.F6' src/ui/BrowserUI.java || { echo "FAIL: F6 omnibox focus missing" >&2; exit 1; }
 grep -q 'e.keyCode == SWT.ARROW_LEFT || e.keyCode == SWT.ARROW_RIGHT' src/ui/BrowserUI.java || {

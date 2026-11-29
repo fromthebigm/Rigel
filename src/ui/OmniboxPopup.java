@@ -21,8 +21,8 @@ import java.util.function.Consumer;
 final class OmniboxPopup {
     record Choice(boolean search, String title, String url, String subtitle) {}
 
-    private static final int SEARCH_ROW_HEIGHT = 34;
-    private static final int RESULT_ROW_HEIGHT = 42;
+    private static final int SEARCH_ROW_HEIGHT = 30;
+    private static final int RESULT_ROW_HEIGHT = 36;
     private final Text address;
     private final Display display;
     private final Consumer<Choice> picker;
@@ -120,10 +120,10 @@ final class OmniboxPopup {
             gc.setBackground(display.getSystemColor(hot ? SWT.COLOR_LIST_SELECTION : SWT.COLOR_LIST_BACKGROUND));
             gc.fillRectangle(0, y, width, height);
             gc.setForeground(display.getSystemColor(hot ? SWT.COLOR_LIST_SELECTION_TEXT : SWT.COLOR_LIST_FOREGROUND));
-            gc.drawText(ellipsize(gc, row.title(), width - 24), 12, y + (row.search() ? 9 : 5), true);
+            gc.drawText(ellipsize(gc, row.title(), width - 24), 12, y + (row.search() ? 7 : 3), true);
             if (!row.search()) {
                 gc.setForeground(display.getSystemColor(SWT.COLOR_DARK_GRAY));
-                gc.drawText(ellipsize(gc, row.subtitle(), width - 24), 12, y + 23, true);
+                gc.drawText(ellipsize(gc, row.subtitle(), width - 24), 12, y + 19, true);
             }
             y += height;
         }
@@ -133,9 +133,13 @@ final class OmniboxPopup {
         String value = text == null ? "" : text.replace('\n', ' ').replace('\r', ' ');
         if (gc.stringExtent(value).x <= maxWidth) return value;
         String suffix = "…";
-        while (!value.isEmpty() && gc.stringExtent(value + suffix).x > maxWidth)
-            value = value.substring(0, value.length() - 1);
-        return value + suffix;
+        int low = 0, high = value.length();
+        while (low < high) {
+            int mid = (low + high + 1) >>> 1;
+            if (gc.stringExtent(value.substring(0, mid) + suffix).x <= maxWidth) low = mid;
+            else high = mid - 1;
+        }
+        return value.substring(0, low) + suffix;
     }
 
     void moveSelection(int delta) {
@@ -167,6 +171,8 @@ final class OmniboxPopup {
         if (index < 0 || index >= rows.size()) return;
         picker.accept(rows.get(index));
     }
+
+    boolean owns(Object widget) { return canvas != null && !canvas.isDisposed() && widget == canvas; }
 
     boolean isVisible() { return canvas != null && !canvas.isDisposed() && canvas.getVisible(); }
 
