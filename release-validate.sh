@@ -90,6 +90,18 @@ if [[ "$ds_count" -gt 0 ]]; then
 fi
 echo "OK: no .DS_Store"
 
+# 4b. Runtime state placeholders must be empty; never ship user logins,
+# settings, history, bookmarks, cookies, or Support backups.
+if [[ -d "$ROOT/Support" ]] && find "$ROOT/Support" -mindepth 1 -print -quit | grep -q .; then
+  echo "FAIL: Support contains user/runtime data"
+  exit 1
+fi
+if [[ -d "$ROOT/portable-data" ]] && find "$ROOT/portable-data" -mindepth 1 -print -quit | grep -q .; then
+  echo "FAIL: portable-data contains user/runtime data"
+  exit 1
+fi
+echo "OK: no user data in Support or portable-data"
+
 # 5. Asset basename matches expected pattern
 BASENAME=$(basename "$ZIP")
 case "$APP_ID" in
