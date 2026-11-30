@@ -43,7 +43,7 @@ public final class TikTokLoginSmoke {
             require(Integer.parseInt(p[3]) + Integer.parseInt(p[4]) + Integer.parseInt(p[5]) > 0,
                     "no login controls or captcha frames rendered");
             require(p[6].endsWith("tiktok.com"), "unexpected login host: " + p[6]);
-            require(p[7].equals("1"), "TikTok compatibility script not installed");
+            require(p[7].equals("0"), "TikTok media/comment compatibility should stay off login pages");
 
             browser.evaluateAsync("return Array.from(document.querySelectorAll('button,a,[role=button]')).slice(0,12).map(function(e){"
                     + "return String(e.innerText||e.getAttribute('aria-label')||e.getAttribute('data-e2e')||e.id||'').trim().slice(0,80)}).join(' || ');",

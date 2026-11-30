@@ -635,7 +635,7 @@ public final class FFMWKWebView {
 
     private static void installUserScripts(WebView w) {
         addUserScript(w, BridgeScripts.BRIDGE_SCRIPT);
-        addUserScript(w, BridgeScripts.MEDIA_TRACE_SCRIPT);
+        if (w.normalizeAv1 != 0) addUserScript(w, BridgeScripts.MEDIA_TRACE_SCRIPT);
         addUserScript(w, BridgeScripts.TIK_TOK_COMPATIBILITY_SCRIPT);
         if (System.getenv("RIGEL_TIKTOK_DIAGNOSTICS") != null)
             addUserScript(w, BridgeScripts.TIK_TOK_NETWORK_DIAGNOSTICS_SCRIPT);

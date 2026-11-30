@@ -542,6 +542,16 @@ final class MacWKWebView extends Composite {
         }
     }
 
+    static int restoreCookiesMerged(Path imported, Path portable) {
+        try {
+            return ui.wk.CookieBridge.restoreMerged(
+                    imported == null ? null : imported.toAbsolutePath().toString(),
+                    portable == null ? null : portable.toAbsolutePath().toString());
+        } catch (Throwable unavailable) {
+            return 0;
+        }
+    }
+
     private static String safe(String value) { return value == null ? "" : value; }
 
     @Override protected void checkSubclass() {}

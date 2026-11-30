@@ -1,6 +1,7 @@
 package ui;
 
 import org.eclipse.swt.SWT;
+import ui.wk.BridgeScripts;
 import org.eclipse.swt.dnd.Clipboard;
 import org.eclipse.swt.dnd.TextTransfer;
 import org.eclipse.swt.dnd.Transfer;
@@ -2430,8 +2431,9 @@ public class TabManager {
                 ui.onTitleChanged(tab.title);
                 // A wake reload would otherwise double-record the visit.
                 if (!tab.pendingScrollRestore) ui.recordHistory(tab.title, location);
-
-                injectPageEnhancements(b);
+                // Enhancements are installed on completion below. Re-evaluating
+                // every large shim on both changed and completed doubled the
+                // WebContent parse/evaluation work for each navigation.
             }
         });
 
@@ -2548,6 +2550,7 @@ public class TabManager {
     private void injectPageEnhancements(RigelBrowser browser) {
         if (browser.isDisposed()) return;
         if ("1".equals(System.getenv("RIGEL_DISABLE_PAGE_SHIMS"))) return;
+        injectMediaCompatibilityIfNeeded(browser);
         injectCapabilityProbe(browser);
         injectFullscreenJs(browser);
         injectKeyboardFocusShim(browser);
@@ -2556,6 +2559,18 @@ public class TabManager {
             injectGamepadShim(browser);
             pushGamepads(browser);
         }
+    }
+
+    /** Media tracing is not free: it wraps fetch and MSE on every page. Keep
+     *  it for AV1 compatibility sites or explicit diagnostics only. */
+    private void injectMediaCompatibilityIfNeeded(RigelBrowser browser) {
+        String url = browser.getUrl() == null ? "" : browser.getUrl().toLowerCase(java.util.Locale.ROOT);
+        boolean diagnostics = System.getenv("RIGEL_MEDIA_DIAGNOSTICS") != null;
+        boolean av1AllSites = ui.settings() != null && ui.settings().isAv1NormalizationAllSitesEnabled();
+        boolean animeNexus = url.contains("anime.nexus");
+        if (!diagnostics && !av1AllSites && !animeNexus) return;
+        if (av1AllSites) safeExecute(browser, "window.__rigelAv1NormalizeAll=true;");
+        safeExecute(browser, BridgeScripts.MEDIA_TRACE_SCRIPT);
     }
 
     private static final String HOME_FOCUS_JS = String.join("\n",

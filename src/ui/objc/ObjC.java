@@ -42,6 +42,10 @@ public final class ObjC {
     private static final MethodHandle ADD_PROTOCOL = down(OBJC, "class_addProtocol",
             FunctionDescriptor.of(ValueLayout.JAVA_BOOLEAN, ValueLayout.ADDRESS, ValueLayout.ADDRESS));
     public static final MemorySegment MSG_SEND = OBJC.find("objc_msgSend").orElseThrow();
+    private static final MethodHandle SEND_VOID_INT = LINKER.downcallHandle(MSG_SEND,
+            FunctionDescriptor.ofVoid(ValueLayout.ADDRESS, ValueLayout.ADDRESS, ValueLayout.JAVA_INT));
+    private static final MethodHandle SEND_VOID_BOOL = LINKER.downcallHandle(MSG_SEND,
+            FunctionDescriptor.ofVoid(ValueLayout.ADDRESS, ValueLayout.ADDRESS, ValueLayout.JAVA_BOOLEAN));
     private static final MethodHandle STRLEN = LINKER.downcallHandle(
             LINKER.defaultLookup().find("strlen").orElseThrow(),
             FunctionDescriptor.of(ValueLayout.JAVA_LONG, ValueLayout.ADDRESS));
@@ -168,27 +172,20 @@ public final class ObjC {
 
     public static void callVoidInt(MemorySegment receiver, String selector, int value) {
         try {
-            MethodHandle h = LINKER.downcallHandle(MSG_SEND,
-                    FunctionDescriptor.ofVoid(ValueLayout.ADDRESS, ValueLayout.ADDRESS, ValueLayout.JAVA_INT));
-            h.invoke(receiver, sel(selector), value);
+            SEND_VOID_INT.invoke(receiver, sel(selector), value);
         } catch (Throwable t) { throw new RuntimeException(t); }
     }
 
     public static void callVoidPathBool(MemorySegment receiver, String selector,
                                         MemorySegment path, boolean value) {
         try {
-            MethodHandle h = LINKER.downcallHandle(MSG_SEND,
-                    FunctionDescriptor.ofVoid(ValueLayout.ADDRESS, ValueLayout.ADDRESS,
-                            ValueLayout.ADDRESS, ValueLayout.JAVA_BOOLEAN));
-            h.invoke(receiver, sel(selector), path, value);
+            SEND_VOID_BOOL.invoke(receiver, sel(selector), path, value);
         } catch (Throwable t) { throw new RuntimeException(t); }
     }
 
     public static void callVoidBool(MemorySegment receiver, String selector, boolean value) {
         try {
-            MethodHandle h = LINKER.downcallHandle(MSG_SEND,
-                    FunctionDescriptor.ofVoid(ValueLayout.ADDRESS, ValueLayout.ADDRESS, ValueLayout.JAVA_BOOLEAN));
-            h.invoke(receiver, sel(selector), value);
+            SEND_VOID_BOOL.invoke(receiver, sel(selector), value);
         } catch (Throwable t) { throw new RuntimeException(t); }
     }
 

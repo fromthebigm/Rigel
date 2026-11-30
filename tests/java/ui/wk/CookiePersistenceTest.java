@@ -45,6 +45,10 @@ public final class CookiePersistenceTest {
             require(CookieBridge.saveOnMainForQuit(snapshot.toString(), 3000) == 1,
                     "bounded final cookie flush failed");
             require(Files.isRegularFile(snapshot), "cookie snapshot missing");
+            require(CookieBridge.lastWriteChanged(), "first snapshot was not marked changed");
+            require(CookieBridge.saveOnMainForQuit(snapshot.toString(), 1000) == 1,
+                    "unchanged snapshot save failed");
+            require(!CookieBridge.lastWriteChanged(), "unchanged snapshot was rewritten unnecessarily");
             browser.execute("document.cookie='" + name + "=; Max-Age=0; path=/'");
             pump(display, 300);
             int restored = CookieBridge.restore(snapshot.toString());
@@ -54,6 +58,16 @@ public final class CookiePersistenceTest {
             browser.evaluateAsync("return document.cookie;", (value, error) -> cookies[0] = String.valueOf(value));
             pump(display, 300);
             require(cookies[0].contains(name + "=present"), "session cookie did not survive save/delete/restore");
+            Path newer = Files.createTempFile("rigel-cookie-newer", ".store");
+            Files.writeString(newer, Files.readString(snapshot).replace("present", "latest"));
+            require(CookieBridge.restoreMerged(snapshot.toString(), newer.toString()) > 0,
+                    "merged snapshot replay failed");
+            pump(display, 300);
+            browser.evaluateAsync("return document.cookie;", (value, error) -> cookies[0] = String.valueOf(value));
+            pump(display, 250);
+            require(cookies[0].contains(name + "=latest"),
+                    "portable snapshot did not win merged cookie conflict");
+            Files.deleteIfExists(newer);
             System.out.println("Cookie persistence passed: bounded flush + session-cookie save/delete/restore round trip");
         } finally {
             shell.dispose(); display.dispose(); proxy.stop(); origin.stop(0);

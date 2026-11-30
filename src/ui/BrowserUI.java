@@ -2427,18 +2427,33 @@ public class BrowserUI {
         runFind(query, true, findResult, generation);
     }
 
+    private boolean loadProgressPaintQueued;
+    private Boolean lastLoadingState;
+
     public void onActiveTabLoadState(boolean loading, int progress) {
         if (shell == null || shell.isDisposed()) return;
         loadProgressGeneration++;
         loadProgressPercent = loading ? Math.max(4, Math.min(96, progress)) : 0;
-        if (loadProgressBar != null && !loadProgressBar.isDisposed()) loadProgressBar.redraw();
-        if (reloadBtn != null && !reloadBtn.isDisposed()) {
-            reloadBtn.setText(loading ? "close" : "reload");
-            reloadBtn.setToolTipText(loading ? "Stop loading (Cmd+.)" : "Reload (Cmd+R)");
-            setAccessibleName(reloadBtn, loading ? "Stop loading" : "Reload");
-            reloadBtn.redraw();
+        if (lastLoadingState == null || lastLoadingState != loading) {
+            lastLoadingState = loading;
+            if (reloadBtn != null && !reloadBtn.isDisposed()) {
+                reloadBtn.setText(loading ? "close" : "reload");
+                reloadBtn.setToolTipText(loading ? "Stop loading (Cmd+.)" : "Reload (Cmd+R)");
+                setAccessibleName(reloadBtn, loading ? "Stop loading" : "Reload");
+                reloadBtn.redraw();
+            }
         }
-        redrawActiveTabControl();
+        // Native progress callbacks can arrive hundreds of times per page.
+        // Coalesce repaints to one per frame without delaying state changes.
+        if (!loadProgressPaintQueued) {
+            loadProgressPaintQueued = true;
+            shell.getDisplay().timerExec(16, () -> {
+                loadProgressPaintQueued = false;
+                if (shell == null || shell.isDisposed()) return;
+                if (loadProgressBar != null && !loadProgressBar.isDisposed()) loadProgressBar.redraw();
+                redrawActiveTabControl();
+            });
+        }
     }
 
     public void onTitleChanged(String title) {

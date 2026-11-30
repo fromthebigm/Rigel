@@ -28,6 +28,10 @@ public final class CookieBridge {
 
     private static final ConcurrentLinkedQueue<SaveOperation> PENDING_SAVES = new ConcurrentLinkedQueue<>();
     private static volatile boolean shuttingDown;
+    private static volatile String lastFingerprint;
+    private static volatile boolean lastWriteChanged = true;
+
+    public static boolean lastWriteChanged() { return lastWriteChanged; }
     private static volatile MemorySegment cookieSelectorTarget;
 
     public static void markShuttingDown() { shuttingDown = true; }
@@ -122,12 +126,25 @@ public final class CookieBridge {
                     skipped++; // one malformed cookie must not poison the snapshot
                 }
             }
+            String fingerprint = fingerprint(entries);
+            if (fingerprint.equals(lastFingerprint)) {
+                operation.ok = 1;
+                lastWriteChanged = false;
+                try {
+                    java.nio.file.Files.writeString(java.nio.file.Path.of(operation.path + ".manifest.json"),
+                            "{\"count\":" + count + ",\"ok\":" + ok + ",\"skipped\":" + skipped
+                                    + ",\"unchanged\":true}\n");
+                } catch (Throwable ignored) {}
+                return;
+            }
             MethodHandle write = ObjC.LINKER.downcallHandle(ObjC.MSG_SEND,
                     FunctionDescriptor.of(ValueLayout.JAVA_BOOLEAN, ValueLayout.ADDRESS,
                             ValueLayout.ADDRESS, ValueLayout.ADDRESS, ValueLayout.JAVA_BOOLEAN));
             boolean wrote = (boolean) write.invoke(entries, ObjC.sel("writeToFile:atomically:"),
                     ObjC.nsString(operation.path), true);
             operation.ok = wrote ? 1 : 0;
+            lastWriteChanged = wrote;
+            if (wrote) lastFingerprint = fingerprint;
             try {
                 java.nio.file.Files.writeString(java.nio.file.Path.of(operation.path + ".manifest.json"),
                         "{\"count\":" + count + ",\"ok\":" + ok + ",\"skipped\":" + skipped
@@ -178,27 +195,25 @@ public final class CookieBridge {
     }
 
     public static synchronized int restore(String path) {
+        return restoreMerged(path, null);
+    }
+
+    /** Merge two snapshots before touching WK: imported cookies load first,
+     *  portable cookies replace matching domain/name/path entries. */
+    public static synchronized int restoreMerged(String first, String second) {
         try {
-            MemorySegment entries = (MemorySegment) ObjC.sendAddress(1).invoke(
-                    ObjC.cls("NSArray"), ObjC.sel("arrayWithContentsOfFile:"), ObjC.nsString(path));
-            if (entries == null || entries.address() == 0) return 0;
-            long count = ObjC.callLong(entries, "count");
-            if (System.getProperty("rigel.ffm.diag") != null)
-                System.out.println("[ffm] cookie restore entries=" + count);
-            if (count == 0) return 0;
+            java.util.LinkedHashMap<String, MemorySegment> merged = new java.util.LinkedHashMap<>();
+            if (first != null) readCookiesInto(first, merged);
+            if (second != null) readCookiesInto(second, merged);
+            if (merged.isEmpty()) return 0;
             MemorySegment store = cookieStore();
             if (store == null) return 0;
-
-            RestoreOperation operation = new RestoreOperation((int) count);
+            int count = merged.size();
+            RestoreOperation operation = new RestoreOperation(count);
             AtomicInteger accepted = new AtomicInteger();
-            MethodHandle objectAt = ObjC.LINKER.downcallHandle(ObjC.MSG_SEND,
-                    FunctionDescriptor.of(ValueLayout.ADDRESS, ValueLayout.ADDRESS,
-                            ValueLayout.ADDRESS, ValueLayout.JAVA_LONG));
-            for (long i = 0; i < count; i++) {
+            for (MemorySegment props : merged.values()) {
                 MemorySegment doneBlock = null;
                 try {
-                    MemorySegment props = (MemorySegment) objectAt.invoke(
-                            entries, ObjC.sel("objectAtIndex:"), i);
                     MemorySegment cookie = (MemorySegment) ObjC.sendAddress(1).invoke(
                             ObjC.cls("NSHTTPCookie"), ObjC.sel("cookieWithProperties:"), props);
                     if (cookie == null || cookie.address() == 0) {
@@ -226,8 +241,8 @@ public final class CookieBridge {
                 } else pump(0.05);
             }
             if (System.getProperty("rigel.ffm.diag") != null)
-                System.out.println("[ffm] cookie restore accepted=" + accepted.get() + "/" + count
-                        + " pending=" + operation.remaining.get());
+                System.out.println("[ffm] cookie restore merged accepted=" + accepted.get()
+                        + "/" + count + " pending=" + operation.remaining.get());
             return accepted.get();
         } catch (Throwable t) {
             if (System.getProperty("rigel.ffm.diag") != null) t.printStackTrace();
@@ -235,9 +250,48 @@ public final class CookieBridge {
         }
     }
 
+    private static void readCookiesInto(String path, java.util.LinkedHashMap<String, MemorySegment> merged) {
+        try {
+            MemorySegment entries = (MemorySegment) ObjC.sendAddress(1).invoke(
+                    ObjC.cls("NSArray"), ObjC.sel("arrayWithContentsOfFile:"), ObjC.nsString(path));
+            if (entries == null || entries.address() == 0) return;
+            long count = ObjC.callLong(entries, "count");
+            MethodHandle objectAt = ObjC.LINKER.downcallHandle(ObjC.MSG_SEND,
+                    FunctionDescriptor.of(ValueLayout.ADDRESS, ValueLayout.ADDRESS,
+                            ValueLayout.ADDRESS, ValueLayout.JAVA_LONG));
+            for (long i = 0; i < count; i++) {
+                MemorySegment props = (MemorySegment) objectAt.invoke(entries, ObjC.sel("objectAtIndex:"), i);
+                String key = cookieKey(props);
+                if (key != null) merged.put(key, props); // later snapshots win
+            }
+        } catch (Throwable ignored) {}
+    }
+
+    private static String cookieKey(MemorySegment props) {
+        try {
+            String domain = ObjC.javaString((MemorySegment) ObjC.call(props, "objectForKey:", ObjC.nsString("Domain")));
+            String name = ObjC.javaString((MemorySegment) ObjC.call(props, "objectForKey:", ObjC.nsString("Name")));
+            String path = ObjC.javaString((MemorySegment) ObjC.call(props, "objectForKey:", ObjC.nsString("Path")));
+            if (domain.isBlank() || name.isBlank()) return null;
+            return domain + '\n' + name + '\n' + (path.isBlank() ? "/" : path);
+        } catch (Throwable ignored) { return null; }
+    }
+
     public static void restoreDone(RestoreOperation operation, MemorySegment self, MemorySegment block) {
         operation.remaining.decrementAndGet();
         ObjC.closeBlockSoon(block);
+    }
+
+    private static String fingerprint(MemorySegment entries) {
+        try {
+            String description = ObjC.javaString(ObjC.call0(entries, "description"));
+            byte[] digest = java.security.MessageDigest.getInstance("SHA-256")
+                    .digest(description.getBytes(java.nio.charset.StandardCharsets.UTF_8));
+            return java.util.HexFormat.of().formatHex(digest);
+        } catch (Throwable ignored) {
+            // A failed fingerprint must never suppress a real snapshot write.
+            return java.util.UUID.randomUUID().toString();
+        }
     }
 
     private static MemorySegment cookieStore() {

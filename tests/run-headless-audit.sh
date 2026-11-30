@@ -114,6 +114,15 @@ grep -q 'e.keyCode == SWT.F6' src/ui/BrowserUI.java || { echo "FAIL: F6 omnibox 
 grep -q 'e.keyCode == SWT.ARROW_LEFT || e.keyCode == SWT.ARROW_RIGHT' src/ui/BrowserUI.java || {
   echo "FAIL: Cmd+Option+Arrow tab switching missing" >&2; exit 1;
 }
+# Performance guards: media tracing is conditional, navigation enhancements
+# complete once, proxy copy uses larger buffers, progress repaints coalesce.
+grep -q 'if (w.normalizeAv1 != 0) addUserScript(w, BridgeScripts.MEDIA_TRACE_SCRIPT)' src/ui/wk/FFMWKWebView.java || {
+  echo "FAIL: media tracing is enabled on every page" >&2; exit 1;
+}
+grep -q 'loadProgressPaintQueued' src/ui/BrowserUI.java || { echo "FAIL: progress repaint coalescing missing" >&2; exit 1; }
+grep -q 'byte\[\] buffer = new byte\[128 \* 1024\]' src/proxy/LoopbackSocks5Server.java || {
+  echo "FAIL: proxy tunnel buffer optimization missing" >&2; exit 1;
+}
 # Identity must be Google Chrome for the menu bar/Dock name, and the launcher
 # must run through java — no Rigel.app executable bundle.
 grep -q 'Google Chrome' src/RigelApp.java || { echo "FAIL: Rigel identity is not Google Chrome" >&2; exit 1; }

@@ -201,7 +201,7 @@ public final class BrowserApplication {
         try {
             if (MacWKWebView.saveCookiesOnMainForQuit(cookieSnapshot(), 350)) {
                 lastCookieSnapshotOkAt = System.nanoTime();
-                mirrorCookieSnapshot();
+                if (CookieBridge.lastWriteChanged()) mirrorCookieSnapshot();
             }
         } catch (Throwable failure) {
             System.err.println("[Rigel] Final cookie flush failed: " + failure.getMessage());
@@ -212,7 +212,7 @@ public final class BrowserApplication {
         try {
             if (MacWKWebView.saveCookies(cookieSnapshot())) {
                 lastCookieSnapshotOkAt = System.nanoTime();
-                mirrorCookieSnapshot();
+                if (CookieBridge.lastWriteChanged()) mirrorCookieSnapshot();
             } else {
                 System.err.println("[Rigel] Cookie snapshot failed");
             }
@@ -231,13 +231,9 @@ public final class BrowserApplication {
             // jars in the real home) are additive and replay first; the
             // portable snapshot goes last so current state wins any overlap.
             java.nio.file.Path imported = CookieImport.syncIn(Settings.DIR);
-            if (imported != null) {
-                System.err.println("[Rigel] Replay import -> " + MacWKWebView.restoreCookies(imported));
-            }
-            // If the primary snapshot is missing or unreadable, sessions fall
-            // back to the Support copy — logins keep working exactly as if
-            // WebKit's own jar had never broken.
-            int restored = MacWKWebView.restoreCookies(cookieSnapshot());
+            // Merge import + portable snapshot before native writes so shared
+            // cookies are replayed once, with portable state winning conflicts.
+            int restored = MacWKWebView.restoreCookiesMerged(imported, cookieSnapshot());
             if (restored == 0 && java.nio.file.Files.isRegularFile(cookieSnapshotFallback())) {
                 restored = MacWKWebView.restoreCookies(cookieSnapshotFallback());
                 System.err.println("[Rigel] Sign-ins restored from the Support fallback snapshot");

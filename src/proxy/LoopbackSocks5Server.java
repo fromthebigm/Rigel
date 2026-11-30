@@ -662,11 +662,13 @@ public final class LoopbackSocks5Server implements AutoCloseable {
 
     private static void copy(InputStream input, OutputStream output) {
         try {
-            byte[] buffer = new byte[64 * 1024];
+            byte[] buffer = new byte[128 * 1024];
             for (int count; (count = input.read(buffer)) >= 0; ) {
                 output.write(buffer, 0, count);
-                output.flush();
             }
+            // SocketOutputStream is unbuffered; one final flush is enough.
+            // Avoid a native flush call after every tunnel chunk.
+            output.flush();
         } catch (IOException ignored) {
         }
     }
