@@ -2318,7 +2318,7 @@ public class BrowserUI {
             Display display = shell.getDisplay();
             Runnable[] frame = new Runnable[1];
             frame[0] = () -> {
-                if (shell.isDisposed()) return;
+                if (shell == null || shell.isDisposed()) return;
                 int alpha = Math.min(255, shell.getAlpha() + 10);
                 shell.setAlpha(alpha);
                 if (alpha < 255) display.timerExec(8, frame[0]);
@@ -2337,7 +2337,7 @@ public class BrowserUI {
             Display display = shell.getDisplay();
             Runnable[] frame = new Runnable[1];
             frame[0] = () -> {
-                if (shell.isDisposed()) return;
+                if (shell == null || shell.isDisposed()) return;
                 int alpha = Math.max(0, shell.getAlpha() - 10);
                 shell.setAlpha(alpha);
                 if (alpha > 0) display.timerExec(8, frame[0]);

@@ -69,6 +69,23 @@ if [[ ! -d "$PORTABLE_HOME/Library/WebKit/$WK_ID" ]]; then
   fi
 fi
 
+# Bounded cache maintenance only. These are rebuildable HTTP/service caches,
+# never cookies, WebsiteData, HSTS, logins, history, settings or bookmarks.
+prune_cache_dir() {
+  local target="$1" cap_mb="${2:-512}"
+  [[ -d "$target" ]] || return 0
+  find "$target" -type f -mtime +14 -delete 2>/dev/null || true
+  local size_mb=$(du -sm "$target" 2>/dev/null | awk '{print $1}')
+  if [[ "${size_mb:-0}" -gt "$cap_mb" ]]; then
+    rm -rf "$target"
+  else
+    find "$target" -type d -empty -delete 2>/dev/null || true
+  fi
+}
+prune_cache_dir "$PORTABLE_HOME/Library/Caches/$WK_ID/WebKit/NetworkCache" 512
+prune_cache_dir "$PORTABLE_HOME/Library/Caches/$WK_ID/WebKit/CacheStorage" 512
+prune_cache_dir "$PORTABLE_HOME/Library/Caches/$WK_ID/WebKit/AlternativeServices" 256
+
 # Cookie-jar belt-and-suspenders: back the jar into Support/ at every launch
 # (it reflects the previous session), restore it if WebKit ever loses it.
 COOKIES="$PORTABLE_HOME/Library/HTTPStorages/$WK_ID.binarycookies"
