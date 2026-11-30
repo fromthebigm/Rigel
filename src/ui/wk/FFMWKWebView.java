@@ -968,7 +968,7 @@ public final class FFMWKWebView {
 
     private static String[] handlerNames() {
         return new String[]{"javaEnterFullscreen", "javaExitFullscreen", "rigelHomeNavigate",
-                "rigelClipboardWrite", "rigelDownload", "rigelEvent", "rigelDiagnostics",
+                "rigelClipboardWrite", "rigelClipboardImageData", "rigelDownload", "rigelEvent", "rigelDiagnostics",
                 "rigelContext", "rigelOpen"};
     }
 

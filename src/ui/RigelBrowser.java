@@ -126,6 +126,7 @@ public final class RigelBrowser extends Composite {
                 // Kill that default only for non-editable focus so Delete on a
                 // normal page (e.g. Poople's delete button) never exits the
                 // tab, while text fields/contenteditable still delete normally.
+                installClipboardPayloadHandler();
                 addDocumentStartScript(KEY_EDIT_SAFETY_JS);
                 return;
             } catch (Throwable failure) {
@@ -138,10 +139,18 @@ public final class RigelBrowser extends Composite {
         createSwtBackend();
     }
 
+    private void installClipboardPayloadHandler() {
+        addScriptFunction("rigelClipboardImageData", args -> {
+            if (args == null || args.length == 0 || args[0] == null) return Boolean.FALSE;
+            return ClipboardSupport.writePayload(getDisplay(), args[0].toString());
+        });
+    }
+
     private void createSwtBackend() {
         swtBrowser = new Browser(this, SWT.NONE);
         backend = Backend.SWT;
         reportBackend("SWT legacy WebView (explicit)");
+        installClipboardPayloadHandler();
 
         swtBrowser.addLocationListener(new LocationAdapter() {
             @Override public void changing(LocationEvent event) {
@@ -291,6 +300,47 @@ public final class RigelBrowser extends Composite {
         return execute("try{document.execCommand('" + action.command + "');}catch(e){}");
     }
 
+    /** Copy selected text/images through the page session and native SWT
+     *  clipboard. With cut=true, deletion happens only after the copy payload
+     *  has been handed to Java, including asynchronous remote-image fetches. */
+    public boolean copySelectionToClipboard(boolean cut) {
+        if (isDisposed()) return false;
+        String script = """
+(function(){
+  var CUT=__CUT__;
+  function b64(s){return btoa(unescape(encodeURIComponent(String(s==null?'':s))))}
+  function post(p){try{if(window.webkit&&window.webkit.messageHandlers&&window.webkit.messageHandlers.rigelClipboardImageData){window.webkit.messageHandlers.rigelClipboardImageData.postMessage(p);return true}if(typeof window.rigelClipboardImageData==='function')return window.rigelClipboardImageData(p)}catch(e){}return false}
+  function inputChanged(el){try{el.dispatchEvent(new InputEvent('input',{bubbles:true,inputType:'deleteByCut'}))}catch(e){el.dispatchEvent(new Event('input',{bubbles:true}))}}
+  function deleteRange(r){if(!CUT||!r)return;try{r.deleteContents();if(document.activeElement)inputChanged(document.activeElement)}catch(e){}}
+  var active=document.activeElement;
+  if(active&&(active.tagName==='INPUT'||active.tagName==='TEXTAREA')){
+    var s=active.selectionStart,e=active.selectionEnd;
+    if(typeof s==='number'&&typeof e==='number'&&s!==e){
+      post('text:'+b64(active.value.substring(s,e)));
+      if(CUT){active.setRangeText('',s,e,'end');inputChanged(active)}
+      return true;
+    }
+  }
+  var sel=window.getSelection(),text=sel?String(sel):'';
+  var range=sel&&sel.rangeCount?sel.getRangeAt(0):null,img=null;
+  if(range){try{var box=document.createElement('div');box.appendChild(range.cloneContents());img=box.querySelector('img')}catch(e){}}
+  if(!img&&active&&active.tagName==='IMG')img=active;
+  if(img){
+    var src=img.currentSrc||img.src||'';if(!src)return false;
+    function send(url){post((text?'both:'+b64(text)+'|':'image:')+url);deleteRange(range)}
+    if(src.indexOf('data:')===0){send(src);return true}
+    fetch(src,{credentials:'include'}).then(function(r){if(!r.ok)throw new Error('image');return r.blob()}).then(function(blob){
+      return new Promise(function(resolve){var reader=new FileReader();reader.onloadend=function(){resolve(reader.result)};reader.onerror=function(){resolve('')};reader.readAsDataURL(blob)})
+    }).then(function(url){if(url)send(url)}).catch(function(){});
+    return true;
+  }
+  if(text){post('text:'+b64(text));deleteRange(range);return true}
+  return false;
+})()
+""".replace("__CUT__", String.valueOf(cut));
+        return execute(script);
+    }
+
     /** Immediate plain-text paste for WK on an unbundled Java responder path.
      *  execCommand('paste') is blocked and Cocoa may show a separate Paste
      *  affordance; inserting clipboard text locally avoids both. */
@@ -309,6 +359,27 @@ public final class RigelBrowser extends Composite {
                 + "inputType:'insertFromPaste',data:text}));}catch(e){el.dispatchEvent(new Event('input',{bubbles:true}));}"
                 + "return true;}"
                 + "if(el.isContentEditable){try{return document.execCommand('insertText',false,text);}catch(e){return false;}}"
+                + "return false;})()";
+        return execute(script);
+    }
+
+    /** Paste a real image File in the page's paste event, with a
+     *  contenteditable image fallback for pages without a file handler. */
+    public boolean pasteImageData(String mimeType, String base64) {
+        if (isDisposed() || base64 == null || base64.isBlank()) return false;
+        String mime = mimeType == null || mimeType.isBlank() ? "image/png" : mimeType;
+        String script = "(function(){var el=document.activeElement;if(!el)return false;"
+                + "var raw=atob('" + base64 + "'),bytes=new Uint8Array(raw.length);"
+                + "for(var i=0;i<raw.length;i++)bytes[i]=raw.charCodeAt(i);"
+                + "var file=new File([bytes],'pasted-image.png',{type:'" + mime + "'}),dt=null;"
+                + "try{dt=new DataTransfer();dt.items.add(file);}catch(e){}"
+                + "if(el.tagName==='INPUT'&&el.type==='file'&&dt){try{el.files=dt.files;"
+                + "el.dispatchEvent(new Event('change',{bubbles:true}));return true;}catch(e){}}"
+                + "if(dt){try{var ev=new Event('paste',{bubbles:true,cancelable:true});"
+                + "Object.defineProperty(ev,'clipboardData',{value:dt});"
+                + "if(!el.dispatchEvent(ev))return true;}catch(e){}}"
+                + "if(el.isContentEditable||document.designMode==='on'){try{return document.execCommand('insertHTML',false,"
+                + "'<img src=\"data:" + mime + ";base64," + base64 + "\" style=\"max-width:100%\">');}catch(e){}}"
                 + "return false;})()";
         return execute(script);
     }

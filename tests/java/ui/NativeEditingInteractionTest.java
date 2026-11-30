@@ -3,7 +3,11 @@ package ui;
 import org.eclipse.swt.SWT;
 import org.eclipse.swt.dnd.Clipboard;
 import org.eclipse.swt.dnd.TextTransfer;
+import org.eclipse.swt.dnd.ImageTransfer;
 import org.eclipse.swt.dnd.Transfer;
+import org.eclipse.swt.graphics.ImageData;
+import org.eclipse.swt.graphics.ImageLoader;
+import org.eclipse.swt.graphics.PaletteData;
 import org.eclipse.swt.layout.FillLayout;
 import org.eclipse.swt.widgets.Display;
 import org.eclipse.swt.widgets.Event;
@@ -52,10 +56,64 @@ public final class NativeEditingInteractionTest {
                     "WK immediate paste/selection/events wrong: " + value[0]);
             require(browser.setMuted(true), "WK native mute call failed");
             require(browser.setMuted(false), "WK native unmute call failed");
-            System.out.println("Native editing passed: native SWT paste + immediate WK selection insertion/input event + mute toggles");
+
+            browser.execute("document.getElementById('field').value='AB';"
+                    + "document.getElementById('field').setSelectionRange(0,1);");
+            require(browser.copySelectionToClipboard(false), "text copy rejected");
+            pump(display, 300);
+            require("A".equals(ClipboardSupport.readText(display)), "selected text copy failed");
+            browser.execute("document.getElementById('field').value='AB';"
+                    + "document.getElementById('field').setSelectionRange(1,2);");
+            require(browser.copySelectionToClipboard(true), "text cut rejected");
+            pump(display, 300);
+            require("B".equals(ClipboardSupport.readText(display)), "selected text cut clipboard failed");
+            browser.evaluateAsync("return document.getElementById('field').value;",
+                    (result, error) -> value[0] = String.valueOf(result));
+            pump(display, 200);
+            require("A".equals(value[0]), "cut did not delete selected text: " + value[0]);
+
+            String dataUrl = pngDataUrl();
+            browser.setText("<!doctype html><div id='editor' contenteditable='true'>Edit</div>"
+                    + "<img id='im' src='" + dataUrl + "'>"
+                    + "<script>window.blockPaste=true;window.fileInfo='';"
+                    + "document.getElementById('editor').addEventListener('paste',function(e){"
+                    + "if(!window.blockPaste)return;e.preventDefault();"
+                    + "var f=e.clipboardData.files[0];window.fileInfo=f.type+'|'+f.size;});</script>", true);
+            pump(display, 400);
+            browser.execute("var r=document.createRange();r.selectNode(document.getElementById('im'));"
+                    + "var s=getSelection();s.removeAllRanges();s.addRange(r);");
+            require(browser.copySelectionToClipboard(false), "image copy rejected");
+            pump(display, 500);
+            Object copiedImage = clipboard.getContents(ImageTransfer.getInstance());
+            require(copiedImage instanceof ImageData, "selected image did not reach native ImageTransfer");
+            browser.execute("document.getElementById('editor').focus();");
+            require(ClipboardSupport.paste(display, browser), "native image paste rejected");
+            pump(display, 400);
+            browser.evaluateAsync("return window.fileInfo;", (result, error) -> value[0] = String.valueOf(result));
+            pump(display, 250);
+            require(value[0].startsWith("image/png|") && !value[0].endsWith("|0"),
+                    "paste event did not receive an image File: " + value[0]);
+            browser.execute("window.blockPaste=false;document.getElementById('editor').focus();");
+            require(ClipboardSupport.paste(display, browser), "contenteditable image fallback rejected");
+            pump(display, 400);
+            browser.evaluateAsync("return document.querySelectorAll('#editor img').length;",
+                    (result, error) -> value[0] = String.valueOf(result));
+            pump(display, 250);
+            require("1".equals(value[0]), "contenteditable image insertion failed: " + value[0]);
+            System.out.println("Native editing passed: text copy/cut + native image copy/paste File + contenteditable insertion");
         } finally {
             clipboard.dispose(); shell.dispose(); display.dispose();
         }
+    }
+
+    private static String pngDataUrl() throws Exception {
+        ImageData data = new ImageData(2, 2, 24, new PaletteData(0xff0000, 0x00ff00, 0x0000ff));
+        data.setPixel(0, 0, 0x123456);
+        ImageLoader loader = new ImageLoader();
+        loader.data = new ImageData[]{data};
+        java.io.ByteArrayOutputStream out = new java.io.ByteArrayOutputStream();
+        loader.save(out, SWT.IMAGE_PNG);
+        return "data:image/png;base64," + java.util.Base64.getEncoder().encodeToString(out.toByteArray());
     }
 
     private static void postCommandV(Display display) {

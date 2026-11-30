@@ -2840,18 +2840,10 @@ public class BrowserUI {
         RigelBrowser active = tabManager == null ? null : tabManager.getActiveBrowser();
         if (active == null || active.isDisposed()) return;
         active.setFocus();
-        if (action == RigelBrowser.EditAction.PASTE) active.pastePlainText(readClipboardText());
+        if (action == RigelBrowser.EditAction.PASTE) ClipboardSupport.paste(shell.getDisplay(), active);
+        else if (action == RigelBrowser.EditAction.COPY) active.copySelectionToClipboard(false);
+        else if (action == RigelBrowser.EditAction.CUT) active.copySelectionToClipboard(true);
         else active.performEditAction(action);
-    }
-
-    private String readClipboardText() {
-        if (shell == null || shell.isDisposed()) return "";
-        Clipboard clipboard = new Clipboard(shell.getDisplay());
-        try {
-            Object value = clipboard.getContents(TextTransfer.getInstance());
-            return value == null ? "" : value.toString();
-        } catch (Throwable ignored) { return ""; }
-        finally { clipboard.dispose(); }
     }
 
     private boolean performTextEditAction(Control focus, RigelBrowser.EditAction action) {
@@ -4269,15 +4261,27 @@ public class BrowserUI {
 
         if (!cmd) return;
         // WK on a bare Java NSResponder chain does not consistently deliver
-        // native paste. Use the immediate local insertion path for the page;
-        // SWT text fields keep their native paste behavior.
+        // native clipboard actions. SWT text fields remain native; page
+        // selections/clipboard files use the unified Rigel clipboard path.
+        if (!shift && !alt && (key(e, 'c') || key(e, 'x'))) {
+            Control focus = shell.getDisplay().getFocusControl();
+            if (!(focus instanceof Text)) {
+                RigelBrowser active = tabManager.getActiveBrowser();
+                if (active != null && !active.isDisposed()) {
+                    active.setFocus();
+                    active.copySelectionToClipboard(key(e, 'x'));
+                }
+                e.doit = false;
+                return;
+            }
+        }
         if (!shift && !alt && key(e, 'v')) {
             Control focus = shell.getDisplay().getFocusControl();
             if (!(focus instanceof Text)) {
                 RigelBrowser active = tabManager.getActiveBrowser();
                 if (active != null && !active.isDisposed()) {
                     active.setFocus();
-                    active.pastePlainText(readClipboardText());
+                    ClipboardSupport.paste(shell.getDisplay(), active);
                 }
                 e.doit = false;
                 return;

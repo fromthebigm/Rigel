@@ -83,8 +83,11 @@ if sed -n '/private static void downloadDecideDestination/,/private static boole
   echo "FAIL: download destination exception can leave completion uncalled" >&2; exit 1;
 fi
 # Native editing and tab-drag ownership guards.
-grep -q 'active.pastePlainText(readClipboardText())' src/ui/BrowserUI.java || {
-  echo "FAIL: immediate WK paste fallback missing" >&2; exit 1;
+grep -q 'ClipboardSupport.paste(shell.getDisplay(), active)' src/ui/BrowserUI.java || {
+  echo "FAIL: unified WK text/image paste path missing" >&2; exit 1;
+}
+grep -q 'rigelClipboardImageData' src/ui/wk/FFMWKWebView.java || {
+  echo "FAIL: WK image clipboard message handler missing" >&2; exit 1;
 }
 grep -q 'addMenuItem(edit, "Paste", 0' src/ui/BrowserUI.java || {
   echo "FAIL: Edit menu still intercepts native Cmd+V" >&2; exit 1;
