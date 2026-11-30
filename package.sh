@@ -25,7 +25,7 @@ rm -rf "$PAYLOAD/jdk/Contents/Home/jmods" \
        "$PAYLOAD/jdk/Contents/Home/include" 2>/dev/null || true
 rm -f "$PAYLOAD/jdk/Contents/Home/src.zip" \
       "$PAYLOAD/jdk/Contents/Home/lib/ct.sym" \
-      "$PAYLOAD/jdk/Contents/Home/lib/server/classes"*.jsa 2>/dev/null || true
+      "$PAYLOAD/jdk/Contents/Home/lib/server/classes"*.jsa(N) 2>/dev/null || true
 # No stale jar, duplicate top-level resources, or unreferenced icon variants.
 rm -f "$PAYLOAD/build/classes/chrome-icon.png" "$PAYLOAD/build/classes/rigel-icon.png"
 printf '%s\n%s\n' "$TAG" "$(date +%F)" >"$PAYLOAD/version.txt"
