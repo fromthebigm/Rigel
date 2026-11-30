@@ -6,6 +6,8 @@ trap 'rm -rf "$TMP"' EXIT
 mkdir -p "$TMP/Rigel/Support" "$TMP/Rigel/build/classes"
 cp "$ROOT/run-rigel.sh" "$TMP/Rigel/"
 printf 'class-placeholder' > "$TMP/Rigel/build/classes/RigelApp.class"
+printf 'icon-placeholder' > "$TMP/Rigel/build/classes/weather-icon.png"
+printf 'script-placeholder' > "$TMP/Rigel/build/classes/anchor-polyfill.js"
 printf 'test\n2026-01-01\n' > "$TMP/Rigel/version.txt"
 ZIP="$TMP/Rigel-portable-test.zip"
 ditto -c -k --norsrc --noextattr --noqtn --noacl --keepParent "$TMP/Rigel" "$ZIP"

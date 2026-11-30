@@ -130,6 +130,15 @@ if [[ ! -f "$ROOT/build/classes/RigelApp.class" ]]; then
     exit 1
 fi
 echo "OK: launcher classpath contains RigelApp"
+if [[ ! -f "$ROOT/build/classes/weather-icon.png" ]]; then
+    echo "FAIL: default Dock icon resource missing from runtime classpath"
+    exit 1
+fi
+if [[ ! -f "$ROOT/build/classes/anchor-polyfill.js" ]]; then
+    echo "FAIL: required anchor polyfill resource missing"
+    exit 1
+fi
+echo "OK: required runtime resources present"
 
 # 7. No .dSYM bundles
 dsym_count=$(find "$ROOT" -name "*.dSYM" | wc -l | tr -d ' ')

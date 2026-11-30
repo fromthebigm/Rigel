@@ -19,7 +19,7 @@ fi
 # No custom dylib is built: WKWebView is hosted via JDK FFM.
 
 rm -rf "$ROOT/build"
-mkdir -p "$BUILD_DIR" "$ROOT/target"
+mkdir -p "$BUILD_DIR"
 
 sources=("$ROOT"/src/**/*.java(N))
 if (( ${#sources} == 0 )); then
@@ -36,8 +36,6 @@ fi
   -d "$BUILD_DIR" \
   $sources
 
-cp "$ROOT/resources/chrome-icon.png" "$BUILD_DIR/"
-cp "$ROOT/resources/rigel-icon.png" "$BUILD_DIR/"
 cp "$ROOT/resources/weather-icon.png" "$BUILD_DIR/"
 cp "$ROOT/resources/anchor-polyfill.js" "$BUILD_DIR/"
 cp "$ROOT/resources/anchor-polyfill.LICENSE.txt" "$BUILD_DIR/"
