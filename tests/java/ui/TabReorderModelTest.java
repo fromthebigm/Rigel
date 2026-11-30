@@ -22,6 +22,10 @@ public final class TabReorderModelTest {
             require(order(manager).equals("ACB"), "middle insertion order wrong: " + order(manager));
             manager.moveTab(c, 1); // same effective destination: no corruption/no-op
             require(order(manager).equals("ACB"), "no-op reorder changed order: " + order(manager));
+            manager.toggleTabMuted(a);
+            require(a.muted, "mute did not set per-tab state");
+            manager.toggleTabMuted(a);
+            require(!a.muted, "unmute did not clear per-tab state");
             System.out.println("Tab reorder model passed: left/middle/right/no-op destinations preserve model order");
         } finally {
             manager.shutdown();

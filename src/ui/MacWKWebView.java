@@ -81,6 +81,7 @@ final class MacWKWebView extends Composite {
         void rigel_wk_reload(Pointer handle);
         void rigel_wk_reload_from_origin(Pointer handle);
         void rigel_wk_stop(Pointer handle);
+        int rigel_wk_set_muted(Pointer handle, int muted);
         int rigel_wk_can_back(Pointer handle);
         int rigel_wk_can_forward(Pointer handle);
         void rigel_wk_set_frame(Pointer handle, double x, double y, double width, double height);
@@ -241,6 +242,10 @@ final class MacWKWebView extends Composite {
     void reload() { if (usable()) bridge().rigel_wk_reload(handle); }
     void reloadFromOrigin() { if (usable()) bridge().rigel_wk_reload_from_origin(handle); }
     void stopLoading() { if (usable()) bridge().rigel_wk_stop(handle); }
+
+    boolean setMuted(boolean muted) {
+        return usable() && bridge().rigel_wk_set_muted(handle, muted ? 1 : 0) != 0;
+    }
     boolean simulateContentProcessTerminationForTesting() {
         if (!Boolean.getBoolean("rigel.tests.allowContentProcessTermination")) return false;
         return usable() && bridge().rigel_wk_test_simulate_content_process_termination(handle) != 0;
@@ -442,6 +447,7 @@ final class MacWKWebView extends Composite {
             ui.wk.FFMWKWebView.reloadFromOrigin(ptr(h));
         }
         @Override public void rigel_wk_stop(Pointer h) { ui.wk.FFMWKWebView.stop(ptr(h)); }
+        @Override public int rigel_wk_set_muted(Pointer h, int m) { return ui.wk.FFMWKWebView.setMuted(ptr(h), m != 0); }
         @Override public int rigel_wk_can_back(Pointer h) { return ui.wk.FFMWKWebView.canBack(ptr(h)); }
         @Override public int rigel_wk_can_forward(Pointer h) { return ui.wk.FFMWKWebView.canForward(ptr(h)); }
         @Override public void rigel_wk_set_frame(Pointer h, double x, double y, double w, double ht) {
@@ -511,6 +517,15 @@ final class MacWKWebView extends Composite {
     static boolean saveCookies(Path path) {
         try {
             return bridge().rigel_wk_cookies_save(path.toAbsolutePath().toString()) == 1;
+        } catch (Throwable unavailable) {
+            return false;
+        }
+    }
+
+    static boolean saveCookiesOnMainForQuit(Path path, long timeoutMs) {
+        try {
+            return ui.wk.CookieBridge.saveOnMainForQuit(
+                    path.toAbsolutePath().toString(), timeoutMs) != 0;
         } catch (Throwable unavailable) {
             return false;
         }

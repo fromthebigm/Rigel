@@ -47,9 +47,35 @@ public final class CookieBridge {
         return operation.ok;
     }
 
+    /** Called on the SWT/AppKit thread BEFORE WebKit teardown. Directly start
+     *  the fetch and pump its completion for a short bounded period; unlike
+     *  save(), this never waits on a main-queue callback from the same thread
+     *  without pumping it. */
+    public static int saveOnMainForQuit(String path, long timeoutMs) {
+        if (shuttingDown) return 0;
+        SaveOperation operation = new SaveOperation(path);
+        if (!dispatchMain(operation)) return 0;
+        long deadline = System.nanoTime() + Math.max(50, timeoutMs) * 1_000_000L;
+        org.eclipse.swt.widgets.Display display = org.eclipse.swt.widgets.Display.getCurrent();
+        while (operation.done.getCount() > 0 && System.nanoTime() < deadline) {
+            if (display != null && !display.isDisposed()) {
+                // performSelectorOnMainThread: and the WK completion are
+                // delivered through SWT/AppKit's dispatcher, not reliably by
+                // NSRunLoop alone while the SWT close callback is active.
+                if (!display.readAndDispatch()) pump(0.01);
+            } else pump(0.02);
+        }
+        if (System.getProperty("rigel.ffm.diag") != null)
+            System.out.println("[ffm] direct quit cookie save ok=" + operation.ok
+                    + " pending=" + operation.done.getCount() + " path=" + path);
+        return operation.ok;
+    }
+
     /** Runs on the main queue: fetch and write entirely there, so no
      *  autoreleased WebKit object crosses a thread boundary. */
     private static void saveOnMain(SaveOperation operation) {
+        if (System.getProperty("rigel.ffm.diag") != null)
+            System.out.println("[ffm] saveOnMain start path=" + operation.path);
         MemorySegment completion = null;
         try {
             MemorySegment store = cookieStore();
@@ -71,6 +97,8 @@ public final class CookieBridge {
     }
 
     public static void saveDone(SaveOperation operation, MemorySegment block, MemorySegment cookies) {
+        if (System.getProperty("rigel.ffm.diag") != null)
+            System.out.println("[ffm] saveDone callback path=" + operation.path);
         try {
             if (cookies == null || cookies.address() == 0) { operation.ok = 0; return; }
             MemorySegment entries = (MemorySegment) ObjC.sendAddress(0).invoke(
@@ -142,6 +170,7 @@ public final class CookieBridge {
     }
 
     public static void saveNow(MemorySegment self, MemorySegment cmd) {
+        if (System.getProperty("rigel.ffm.diag") != null) System.out.println("[ffm] saveNow selector");
         SaveOperation operation = PENDING_SAVES.poll();
         if (operation == null) return;
         if (shuttingDown) { operation.done.countDown(); return; }
@@ -190,7 +219,12 @@ public final class CookieBridge {
                 }
             }
             long deadline = System.nanoTime() + 5_000_000_000L;
-            while (operation.remaining.get() > 0 && System.nanoTime() < deadline) pump(0.05);
+            org.eclipse.swt.widgets.Display display = org.eclipse.swt.widgets.Display.getCurrent();
+            while (operation.remaining.get() > 0 && System.nanoTime() < deadline) {
+                if (display != null && !display.isDisposed()) {
+                    if (!display.readAndDispatch()) pump(0.01);
+                } else pump(0.05);
+            }
             if (System.getProperty("rigel.ffm.diag") != null)
                 System.out.println("[ffm] cookie restore accepted=" + accepted.get() + "/" + count
                         + " pending=" + operation.remaining.get());

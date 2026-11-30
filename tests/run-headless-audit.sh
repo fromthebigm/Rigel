@@ -75,6 +75,13 @@ grep -q 'display.timerExec(1_400, addressSuggestionHideTimer)' src/ui/BrowserUI.
 grep -q 'OMNIBOX_RANKER.execute' src/ui/BrowserUI.java || {
   echo "FAIL: omnibox ranking moved back onto UI thread" >&2; exit 1;
 }
+# Popup ownership and WebKit completion-hang guards.
+if grep -q 'isWindowedPopup' src/ui/wk/FFMWKWebView.java; then
+  echo "FAIL: unparented native popup path remains" >&2; exit 1;
+fi
+if sed -n '/private static void downloadDecideDestination/,/private static boolean showAskBeforeDownloadDialog/p' src/ui/wk/FFMWKWebView.java | grep -q 'catch (Throwable ignored)'; then
+  echo "FAIL: download destination exception can leave completion uncalled" >&2; exit 1;
+fi
 # Native editing and tab-drag ownership guards.
 grep -q 'active.pastePlainText(readClipboardText())' src/ui/BrowserUI.java || {
   echo "FAIL: immediate WK paste fallback missing" >&2; exit 1;

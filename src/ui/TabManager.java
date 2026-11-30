@@ -1375,6 +1375,8 @@ public class TabManager {
         public       String    title;
         public       String    url;
         public       boolean   loading;
+        /** Explicit user mute; background playback remains allowed by default. */
+        public       boolean   muted;
         public       int       progress;
         long navigationGeneration;
         long renderedHomeVersion;
@@ -1764,6 +1766,14 @@ public class TabManager {
         switchTo(activeIndex);
     }
 
+    /** Chrome-style per-tab mute toggle; no global audio policy changes. */
+    public void toggleTabMuted(TabData tab) {
+        if (tab == null || !tabs.contains(tab)) return;
+        tab.muted = !tab.muted;
+        if (tab.browser != null && !tab.browser.isDisposed()) tab.browser.setMuted(tab.muted);
+        ui.onTabsChanged();
+    }
+
     public void closeTab(TabData tab) {
         int idx = tabs.indexOf(tab);
         if (idx >= 0) closeTab(idx);
@@ -1858,7 +1868,16 @@ public class TabManager {
         String raw = input == null ? "" : input.trim();
         if (raw.isEmpty()) return "rigel://home";
         if ("rigel://home".equalsIgnoreCase(raw)) return "rigel://home";
-        if (raw.matches("^[a-z][a-z0-9+.-]*://.+$")) return raw;
+        if ("about:blank".equalsIgnoreCase(raw)) return "about:blank";
+        // Only browser-safe schemes navigate directly. javascript:// and
+        // data:// must never turn typed/pasted text into script execution;
+        // unknown/external schemes are treated as literal search text.
+        if (raw.matches("^[a-z][a-z0-9+.-]*://.+$")) {
+            String scheme = raw.substring(0, raw.indexOf(':')).toLowerCase(java.util.Locale.ROOT);
+            if (scheme.equals("http") || scheme.equals("https") || scheme.equals("file")) return raw;
+            return config.SearchEngines.searchUrl(
+                    config.SearchEngines.currentEngineOrGoogle(ui.settings()), raw);
+        }
         if (looksLikeWebHost(raw)) return preferredSchemeForHost(raw) + raw;
         return config.SearchEngines.searchUrl(
                 config.SearchEngines.currentEngineOrGoogle(ui.settings()), raw);
@@ -2409,6 +2428,7 @@ public class TabManager {
                 if (isActive(tab)) ui.onLoadProgress(100, 100, true);
                 applyZoom(b);
                 injectPageEnhancements(b);
+                if (tab.muted) b.setMuted(true);
                 maybeRestoreScroll(tab);
             }
         });

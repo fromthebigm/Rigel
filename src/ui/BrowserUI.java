@@ -175,6 +175,7 @@ public class BrowserUI {
     private ProxyServer proxyServer;
     private NewWindowOpener newWindowAction = (url, x, y) -> {};
     private Runnable quitAction = () -> {};
+    private Runnable beforeWindowCloseAction = () -> {};
     private Runnable windowClosedAction = () -> {};
     private Runnable settingsChangedAction = () -> {};
     private boolean restoreSessionOnOpen;
@@ -294,8 +295,8 @@ public class BrowserUI {
     public void open(Display display, config.Settings sharedSettings,
                      config.Bookmarks sharedBookmarks, config.History sharedHistory,
                      ProxyServer sharedProxy, NewWindowOpener newWindowAction,
-                     Runnable quitAction, Runnable windowClosedAction,
-                     Runnable settingsChangedAction,
+                     Runnable quitAction, Runnable beforeWindowCloseAction,
+                     Runnable windowClosedAction, Runnable settingsChangedAction,
                      boolean restoreSession,
                      String initialTabUrl, int initialX, int initialY) {
         settings = sharedSettings;
@@ -307,6 +308,7 @@ public class BrowserUI {
         this.initialWindowX = initialX;
         this.initialWindowY = initialY;
         this.quitAction = quitAction;
+        this.beforeWindowCloseAction = beforeWindowCloseAction == null ? () -> {} : beforeWindowCloseAction;
         this.windowClosedAction = windowClosedAction;
         this.settingsChangedAction = settingsChangedAction == null ? () -> {} : settingsChangedAction;
         this.restoreSessionOnOpen = restoreSession;
@@ -400,6 +402,9 @@ public class BrowserUI {
             if (!shell.isDisposed()) shell.dispose();
         });
         shell.addDisposeListener(e -> {
+            try { beforeWindowCloseAction.run(); } catch (Throwable failure) {
+                System.err.println("[Rigel] Pre-close flush failed: " + failure.getMessage());
+            }
             try { saveSession(); } catch (Throwable failure) {
                 System.err.println("[Rigel] Session save failed: " + failure.getMessage());
             }
@@ -633,6 +638,7 @@ public class BrowserUI {
         downloads.clear();
         newWindowAction = (url, x, y) -> {};
         quitAction = () -> {};
+        beforeWindowCloseAction = () -> {};
         windowClosedAction = () -> {};
         settingsChangedAction = () -> {};
         colChromeDeep = colNavBg = colSidebarBg = colSidebarDeep = null;
@@ -1400,6 +1406,7 @@ public class BrowserUI {
     }
 
     private String tabMark(TabManager.TabData tab) {
+        if (tab != null && tab.muted) return "M";
         String url = tab == null ? "" : tab.url;
         if (url != null && url.startsWith("rigel://")) return "R";
         if (url != null && !url.isBlank()) {
@@ -1818,6 +1825,12 @@ public class BrowserUI {
         Menu menu = new Menu(controls[0]);
         addMenuItem(menu, "New Tab", () -> tabManager.createTab("New Tab", "rigel://home"));
         addMenuItem(menu, "Duplicate Tab", () -> tabManager.duplicateTab(tab));
+        MenuItem mute = new MenuItem(menu, SWT.PUSH);
+        mute.addSelectionListener(new org.eclipse.swt.events.SelectionAdapter() {
+            @Override public void widgetSelected(org.eclipse.swt.events.SelectionEvent e) {
+                tabManager.toggleTabMuted(tab);
+            }
+        });
         new MenuItem(menu, SWT.SEPARATOR);
         addMenuItem(menu, "Close Tab", () -> tabManager.closeTab(tab));
         MenuItem closeOthers = new MenuItem(menu, SWT.PUSH);
@@ -1825,8 +1838,11 @@ public class BrowserUI {
         closeOthers.addListener(SWT.Selection, e -> tabManager.closeOtherTabs(tab));
         new MenuItem(menu, SWT.SEPARATOR);
         addMenuItem(menu, "Reopen Closed Tab", tabManager::reopenClosedTab);
-        menu.addListener(SWT.Show, e -> closeOthers.setEnabled(tabManager.getTabs().size() > 1
-                && tabManager.getTabs().contains(tab)));
+        menu.addListener(SWT.Show, e -> {
+            closeOthers.setEnabled(tabManager.getTabs().size() > 1
+                    && tabManager.getTabs().contains(tab));
+            mute.setText(tab.muted ? "Unmute Tab" : "Mute Tab");
+        });
         for (Control control : controls) {
             if (control != null && !control.isDisposed()) control.setMenu(menu);
         }
@@ -1916,6 +1932,7 @@ public class BrowserUI {
         setAccessibleName(tabControl, "Tab: " + title);
         tabControl.setToolTipText(title
                 + ((tab.url == null || tab.url.isBlank()) ? "" : "\n" + tab.url)
+                + (tab.muted ? "\nMuted" : "")
                 + "\n" + webKitMemorySummary());
         tabControl.getAccessible().addAccessibleControlListener(new AccessibleControlAdapter() {
             @Override public void getRole(AccessibleControlEvent e) {
@@ -2329,25 +2346,32 @@ public class BrowserUI {
     }
 
     private int addressSyncGeneration;
+    private Runnable addressSyncTimer;
+    private boolean tabStripRefreshQueued;
 
     public void onUrlChanged(String url) {
         if (shell == null || shell.isDisposed()) return;
+        hideAddressSuggestions();
         Display display = shell.getDisplay();
         int generation = ++addressSyncGeneration;
+        if (addressSyncTimer != null) display.timerExec(-1, addressSyncTimer);
         display.asyncExec(() -> {
             if (shell == null || shell.isDisposed()) return;
             syncAddressAndNavigation();
-            display.timerExec(90, () -> {
+            addressSyncTimer = () -> {
                 if (shell == null || shell.isDisposed()
                         || generation != addressSyncGeneration) return;
                 syncAddressAndNavigation();
-            });
+            };
+            display.timerExec(90, addressSyncTimer);
         });
     }
 
     public void onTabsChanged() {
-        if (shell == null || shell.isDisposed()) return;
+        if (shell == null || shell.isDisposed() || tabStripRefreshQueued) return;
+        tabStripRefreshQueued = true;
         shell.getDisplay().asyncExec(() -> {
+            tabStripRefreshQueued = false;
             if (shell != null && !shell.isDisposed()) refreshTabStrip();
         });
     }

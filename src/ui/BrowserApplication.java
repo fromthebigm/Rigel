@@ -24,6 +24,7 @@ public final class BrowserApplication {
     private boolean quitting;
     private volatile boolean quitWatchdogArmed;
     private volatile long quitRequestedAt;
+    private volatile int quitWatchdogGeneration;
     /** Last time a cookie snapshot was successfully written (main-thread
      *  autosave or clean quit). The TERM-path save must not run when one of
      *  these is fresh — see saveCookiesAtShutdown(). */
@@ -156,6 +157,21 @@ public final class BrowserApplication {
         saveCookies();
     }
 
+    /** Last chance to preserve a login created after the latest autosave.
+     *  Runs before the window's WK children are disposed and is hard-capped. */
+    private void flushCookiesBeforeWindowClose() {
+        if (lastCookieSnapshotOkAt != 0
+                && System.nanoTime() - lastCookieSnapshotOkAt < 2_000_000_000L) return;
+        try {
+            if (MacWKWebView.saveCookiesOnMainForQuit(cookieSnapshot(), 350)) {
+                lastCookieSnapshotOkAt = System.nanoTime();
+                mirrorCookieSnapshot();
+            }
+        } catch (Throwable failure) {
+            System.err.println("[Rigel] Final cookie flush failed: " + failure.getMessage());
+        }
+    }
+
     private void saveCookies() {
         try {
             if (MacWKWebView.saveCookies(cookieSnapshot())) {
@@ -265,6 +281,11 @@ public final class BrowserApplication {
         if (quitting || display.isDisposed()) return;
         BrowserUI window = new BrowserUI();
         windows.add(window);
+        // A tear-off can transiently close the only old window. Its watchdog
+        // must not kill the replacement window a few seconds later.
+        quitWatchdogGeneration++;
+        quitWatchdogArmed = false;
+        quitRequestedAt = 0;
         try {
             String shotPath = System.getProperty("rigel.shot.path");
             if (shotPath != null && !shotPath.isBlank()) {
@@ -281,6 +302,7 @@ public final class BrowserApplication {
                     // empty window list and quit mid-drag.
                     (url, px, py) -> openWindow(false, url, px, py),
                     this::quit,
+                    this::flushCookiesBeforeWindowClose,
                     () -> {
                         windows.remove(window);
                         if (windows.isEmpty()) armQuitWatchdog();
@@ -325,13 +347,16 @@ public final class BrowserApplication {
 
     private void armQuitWatchdog() {
         if (quitWatchdogArmed) return;
+        if (!quitting && !windows.isEmpty()) return;
         quitWatchdogArmed = true;
         quitRequestedAt = System.nanoTime();
+        final int generation = ++quitWatchdogGeneration;
         // Last-resort only: normal disposal returns long before this daemon
         // fires. If an AppKit/WebKit teardown hangs, do not leave a zombie
         // java process that keeps playing audio after the last window closes.
         Thread watchdog = new Thread(() -> {
             try { Thread.sleep(4_000); } catch (InterruptedException ignored) { return; }
+            if (generation != quitWatchdogGeneration || (!quitting && !windows.isEmpty())) return;
             System.err.println("[Rigel] Quit watchdog: native teardown did not return; forcing exit");
             Runtime.getRuntime().halt(0);
         }, "RigelQuitWatchdog");

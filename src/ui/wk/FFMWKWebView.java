@@ -324,6 +324,20 @@ public final class FFMWKWebView {
         } catch (Throwable t) { return 0; }
     }
 
+    /** Mute only this page. Other tabs and their background audio are untouched. */
+    public static int setMuted(long handle, boolean muted) {
+        try {
+            WebView w = get(handle);
+            if (ObjC.callBool(w.view, "respondsToSelector:", ObjC.sel("setPageMuted:"))) {
+                ObjC.callVoidBool(w.view, "setPageMuted:", muted);
+                return 1;
+            }
+            execute(handle, "try{document.querySelectorAll('video,audio').forEach(function(m){m.muted="
+                    + muted + ";});}catch(e){}");
+            return 1;
+        } catch (Throwable ignored) { return 0; }
+    }
+
     public static void focus(long handle) {
         MemorySegment w = get(handle).view;
         // The old code discarded the NSWindow and asked the view to become
@@ -1068,41 +1082,20 @@ public final class FFMWKWebView {
                                              MemorySegment webView, MemorySegment configuration,
                                              MemorySegment action, MemorySegment features) {
         WebView w = owner(self);
-        boolean windowed = isWindowedPopup(features);
-        if (w != null && w.events != null && !windowed) {
-            String url = "";
+        if (w != null && w.events != null) {
+            String url = "about:blank";
             try {
                 MemorySegment req = ObjC.call0(action, "request");
-                url = ObjC.javaString(ObjC.call0(ObjC.call0(req, "URL"), "absoluteString"));
+                String requested = ObjC.javaString(ObjC.call0(ObjC.call0(req, "URL"), "absoluteString"));
+                if (requested != null && !requested.isBlank()) url = requested;
             } catch (Throwable ignored) {}
+            // Every popup becomes a managed Rigel tab. Returning an unparented
+            // retained WKWebView for sized popups made them invisible and
+            // leaked native objects/processes. Null tells WebKit the host owns
+            // presentation; the NEW_WINDOW event supplies that presentation.
             w.events.event(w.token, 7, url, "");
         }
-        try {
-            MemorySegment alloc = (MemorySegment) ObjC.sendAddress(0).invoke(ObjC.cls("WKWebView"), ObjC.sel("alloc"));
-            MethodHandle initPopup = ObjC.LINKER.downcallHandle(ObjC.MSG_SEND,
-                    FunctionDescriptor.of(ValueLayout.ADDRESS, ValueLayout.ADDRESS,
-                            ValueLayout.ADDRESS, ObjC.CGRect, ValueLayout.ADDRESS));
-            MemorySegment popup = (MemorySegment) initPopup.invoke(alloc,
-                    ObjC.sel("initWithFrame:configuration:"),
-                    ObjC.rect(ObjC.GLOBAL, 0, 0, 1, 1), configuration);
-            if (popup != null && popup.address() != 0) ObjC.callVoid(popup, "retain");
-            // Windowed popups (explicit width/height) keep native behavior:
-            // return the view. Otherwise FFM creates a hidden view + opens
-            // the popup as a Rigel tab — same as native when it cannot detect
-            // windowed popups (the NEW_WINDOW event above fires in that case).
-            return windowed ? popup : MemorySegment.NULL;
-        } catch (Throwable t) { return MemorySegment.NULL; }
-    }
-
-    private static boolean isWindowedPopup(MemorySegment features) {
-        try {
-            if (features == null || features.address() == 0) return false;
-            for (String sel : new String[]{"width", "height"}) {
-                MemorySegment v = ObjC.call0(features, sel);
-                if (v != null && v.address() != 0 && ObjC.callDouble(v, "doubleValue") > 0) return true;
-            }
-        } catch (Throwable ignored) {}
-        return false;
+        return MemorySegment.NULL;
     }
 
     public static void processTerminated(MemorySegment self, MemorySegment cmd, MemorySegment webView) {
@@ -1162,7 +1155,10 @@ public final class FFMWKWebView {
             ObjC.callVoid(alert, "addButtonWithTitle:", ObjC.nsString("OK"));
             ObjC.callInt(alert, "runModal");
             invokeBlock(completion);
-        } catch (Throwable t) { System.err.println("[ffm] JS alert failed: " + t); }
+        } catch (Throwable t) {
+            System.err.println("[ffm] JS alert failed: " + t);
+            invokeBlock(completion);
+        }
     }
 
     public static void runJavaScriptConfirm(MemorySegment self, MemorySegment cmd, MemorySegment webView,
@@ -1175,7 +1171,10 @@ public final class FFMWKWebView {
             ObjC.callVoid(alert, "addButtonWithTitle:", ObjC.nsString("Cancel"));
             int result = ObjC.callInt(alert, "runModal");
             invokeBlock(completion, result == 1000); // NSAlertFirstButtonReturn
-        } catch (Throwable t) { System.err.println("[ffm] JS confirm failed: " + t); }
+        } catch (Throwable t) {
+            System.err.println("[ffm] JS confirm failed: " + t);
+            invokeBlock(completion, false);
+        }
     }
 
     public static void runJavaScriptTextInput(MemorySegment self, MemorySegment cmd, MemorySegment webView,
@@ -1197,7 +1196,10 @@ public final class FFMWKWebView {
             String text = "";
             if (result == 1000) text = safeString(ObjC.javaString(ObjC.call0(field, "stringValue")));
             invokeBlock(completion, ObjC.nsString(text));
-        } catch (Throwable t) { System.err.println("[ffm] JS text input failed: " + t); }
+        } catch (Throwable t) {
+            System.err.println("[ffm] JS text input failed: " + t);
+            invokeBlock(completion, ObjC.nsString(""));
+        }
     }
 
     /** AVCaptureDevice + user decisionBlock. Never sleep on the WK/AppKit
@@ -1220,7 +1222,10 @@ public final class FFMWKWebView {
             // time); deny only when everything relevant is denied/restricted.
             long decision = (videoOk || audioOk) ? 1L : (videoDenied && audioDenied) ? 0L : 1L;
             invokeBlock(decisionBlock, decision);
-        } catch (Throwable t) { System.err.println("[ffm] media capture request failed: " + t); }
+        } catch (Throwable t) {
+            System.err.println("[ffm] media capture request failed: " + t);
+            invokeBlock(decisionBlock, 0L);
+        }
     }
 
     private static String safeString(String s) { return s == null ? "" : s; }
@@ -1346,8 +1351,7 @@ public final class FFMWKWebView {
             if (w != null && w.events != null)
                 w.events.script(w.token, "rigelDownloadEvent",
                         downloadPayload(w, "destination", id, download, ""));
-            String name = ObjC.javaString(filename);
-            if (name == null || name.isBlank()) name = "download";
+            String name = safeDownloadFileName(ObjC.javaString(filename));
             String dir = w == null ? System.getProperty("user.home") + "/Downloads" : w.downloadDirectory;
             java.nio.file.Path original = java.nio.file.Path.of(dir, name);
             // Dedupe: append " (N)" before the extension until free.
@@ -1368,7 +1372,35 @@ public final class FFMWKWebView {
                 return;
             }
             invokeDestination(completion, target.toString());
-        } catch (Throwable ignored) {}
+        } catch (Throwable failure) {
+            // A failed path/dialog must still answer WebKit or its download
+            // state machine can remain stuck waiting for the destination.
+            invokeDestination(completion, null);
+        }
+    }
+
+    /** Basename only: websites must never choose an absolute/relative path or
+     *  control characters outside Rigel's selected download directory. */
+    static String safeDownloadFileName(String proposed) {
+        String name = proposed == null ? "" : proposed.replace('\\', '/');
+        int slash = name.lastIndexOf('/');
+        if (slash >= 0) name = name.substring(slash + 1);
+        StringBuilder clean = new StringBuilder(name.length());
+        for (int i = 0; i < name.length(); i++) {
+            char c = name.charAt(i);
+            clean.append(c < 0x20 || c == 0x7f ? '_' : c);
+        }
+        name = clean.toString().trim();
+        if (name.isBlank() || ".".equals(name) || "..".equals(name)) name = "download";
+        // APFS's common 255-byte filename ceiling is handled conservatively;
+        // retain the extension when trimming very long server-provided names.
+        if (name.codePointCount(0, name.length()) > 180) {
+            int dot = name.lastIndexOf('.');
+            String ext = dot > 0 && name.length() - dot <= 16 ? name.substring(dot) : "";
+            int keep = Math.max(1, 180 - ext.codePointCount(0, ext.length()));
+            name = name.substring(0, name.offsetByCodePoints(0, keep)) + ext;
+        }
+        return name;
     }
 
     private static boolean showAskBeforeDownloadDialog(String fileName) {
@@ -1381,7 +1413,7 @@ public final class FFMWKWebView {
             return result == 1000; // NSAlertFirstButtonReturn
         } catch (Throwable t) {
             System.err.println("[ffm] ask-before dialog failed: " + t);
-            return true;
+            return false; // fail closed: do not write without the user's answer
         }
     }
 

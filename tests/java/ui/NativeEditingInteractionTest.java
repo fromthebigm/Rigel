@@ -50,7 +50,9 @@ public final class NativeEditingInteractionTest {
             pump(display, 350);
             require(("A" + pasted + "B|inputs=1|caret=6").equals(value[0]),
                     "WK immediate paste/selection/events wrong: " + value[0]);
-            System.out.println("Native editing passed: native SWT paste + immediate WK selection insertion/input event");
+            require(browser.setMuted(true), "WK native mute call failed");
+            require(browser.setMuted(false), "WK native unmute call failed");
+            System.out.println("Native editing passed: native SWT paste + immediate WK selection insertion/input event + mute toggles");
         } finally {
             clipboard.dispose(); shell.dispose(); display.dispose();
         }

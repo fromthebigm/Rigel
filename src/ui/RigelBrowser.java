@@ -380,6 +380,13 @@ public final class RigelBrowser extends Composite {
     }
     public void stop() { if (backend == Backend.WKWEBVIEW) wkWebView.stopLoading(); else swtBrowser.stop(); }
 
+    public boolean setMuted(boolean muted) {
+        if (isDisposed()) return false;
+        if (backend == Backend.WKWEBVIEW) return wkWebView.setMuted(muted);
+        return execute("try{document.querySelectorAll('video,audio').forEach(function(m){m.muted="
+                + muted + ";});}catch(e){}");
+    }
+
     /** Reload a background WKWebView whose content process was reclaimed. */
     void resumeAfterContentProcessTermination() {
         if (backend != Backend.WKWEBVIEW || !contentProcessReloadPending || isDisposed()) return;
