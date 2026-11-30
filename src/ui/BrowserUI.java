@@ -4202,6 +4202,7 @@ public class BrowserUI {
         if (e.keyCode == SWT.ESC) {
             if (findBar != null && !findBar.isDisposed()) { hideFindBar(); e.doit = false; return; }
             if (isFullscreen) { exitFullscreen(); e.doit = false; return; }
+            if (tabManager.isActiveLoading()) { tabManager.stopLoading(); e.doit = false; return; }
         }
 
         if (e.keyCode == SWT.F11) {
@@ -4225,6 +4226,11 @@ public class BrowserUI {
         }
         if (cmd && alt && !shift && (e.keyCode == SWT.ARROW_LEFT || e.keyCode == SWT.ARROW_RIGHT)) {
             tabManager.cycleTabs(e.keyCode == SWT.ARROW_LEFT ? -1 : 1);
+            e.doit = false;
+            return;
+        }
+        if ((cmd || alt) && !shift && (e.keyCode == SWT.ARROW_LEFT || e.keyCode == SWT.ARROW_RIGHT)) {
+            if (e.keyCode == SWT.ARROW_LEFT) tabManager.back(); else tabManager.forward();
             e.doit = false;
             return;
         }
@@ -4260,9 +4266,30 @@ public class BrowserUI {
         }
 
         if (!cmd) return;
-        // WK on a bare Java NSResponder chain does not consistently deliver
-        // native clipboard actions. SWT text fields remain native; page
-        // selections/clipboard files use the unified Rigel clipboard path.
+        // Complete the edit-shortcut family explicitly for WK. SWT text
+        // fields retain native behavior; page focus uses Rigel's JS editing
+        // methods so Cmd+A and Cmd+Z cannot silently fall through.
+        if (!alt && key(e, 'a')) {
+            Control focus = shell.getDisplay().getFocusControl();
+            if (!(focus instanceof Text)) {
+                RigelBrowser active = tabManager.getActiveBrowser();
+                if (active != null && !active.isDisposed()) {
+                    active.setFocus(); active.selectAllContent();
+                }
+                e.doit = false; return;
+            }
+        }
+        if (!alt && key(e, 'z')) {
+            Control focus = shell.getDisplay().getFocusControl();
+            if (!(focus instanceof Text)) {
+                RigelBrowser active = tabManager.getActiveBrowser();
+                if (active != null && !active.isDisposed()) {
+                    active.setFocus(); active.undoOrRedo(shift);
+                }
+                e.doit = false; return;
+            }
+        }
+        // Clipboard selections/files use the unified Rigel clipboard path.
         if (!shift && !alt && (key(e, 'c') || key(e, 'x'))) {
             Control focus = shell.getDisplay().getFocusControl();
             if (!(focus instanceof Text)) {

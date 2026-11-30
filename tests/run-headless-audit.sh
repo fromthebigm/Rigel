@@ -75,13 +75,20 @@ grep -q 'display.timerExec(1_400, addressSuggestionHideTimer)' src/ui/BrowserUI.
 grep -q 'OMNIBOX_RANKER.execute' src/ui/BrowserUI.java || {
   echo "FAIL: omnibox ranking moved back onto UI thread" >&2; exit 1;
 }
-# Popup ownership and WebKit completion-hang guards.
-if grep -q 'isWindowedPopup' src/ui/wk/FFMWKWebView.java; then
-  echo "FAIL: unparented native popup path remains" >&2; exit 1;
-fi
+# Sized OAuth popups need a real configured WKWebView/opener and deferred
+# NSWindow presentation; plain popups may use managed tabs.
+grep -q 'showPopupWindow' src/ui/wk/FFMWKWebView.java || {
+  echo "FAIL: native OAuth popup window path missing" >&2; exit 1;
+}
+grep -q 'return popup.view' src/ui/wk/FFMWKWebView.java || {
+  echo "FAIL: OAuth configured view is not returned to WebKit" >&2; exit 1;
+}
 if sed -n '/private static void downloadDecideDestination/,/private static boolean showAskBeforeDownloadDialog/p' src/ui/wk/FFMWKWebView.java | grep -q 'catch (Throwable ignored)'; then
   echo "FAIL: download destination exception can leave completion uncalled" >&2; exit 1;
 fi
+# Complete edit shortcut family must not fall through on WK.
+grep -q 'active.selectAllContent()' src/ui/BrowserUI.java || { echo "FAIL: Cmd+A fallback missing" >&2; exit 1; }
+grep -q 'active.undoOrRedo(shift)' src/ui/BrowserUI.java || { echo "FAIL: undo/redo fallback missing" >&2; exit 1; }
 # Native editing and tab-drag ownership guards.
 grep -q 'ClipboardSupport.paste(shell.getDisplay(), active)' src/ui/BrowserUI.java || {
   echo "FAIL: unified WK text/image paste path missing" >&2; exit 1;

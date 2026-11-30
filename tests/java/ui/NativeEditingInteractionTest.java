@@ -72,6 +72,28 @@ public final class NativeEditingInteractionTest {
             pump(display, 200);
             require("A".equals(value[0]), "cut did not delete selected text: " + value[0]);
 
+            browser.setText("<!doctype html><div id='editor' contenteditable='true'>AB</div>", true);
+            pump(display, 300);
+            browser.execute("document.getElementById('editor').focus();");
+            require(browser.selectAllContent(), "Select All rejected");
+            require(browser.copySelectionToClipboard(false), "Select All copy rejected");
+            pump(display, 250);
+            require("AB".equals(ClipboardSupport.readText(display)), "Select All did not select contenteditable text");
+            require(browser.pastePlainText("C"), "contentreplacement paste failed");
+            pump(display, 250);
+            require(browser.undoOrRedo(false), "Undo rejected");
+            pump(display, 250);
+            browser.evaluateAsync("return document.getElementById('editor').textContent;",
+                    (result, error) -> value[0] = String.valueOf(result));
+            pump(display, 200);
+            require("AB".equals(value[0]), "Undo did not restore previous content: " + value[0]);
+            require(browser.undoOrRedo(true), "Redo rejected");
+            pump(display, 250);
+            browser.evaluateAsync("return document.getElementById('editor').textContent;",
+                    (result, error) -> value[0] = String.valueOf(result));
+            pump(display, 200);
+            require("C".equals(value[0]), "Redo did not restore edit: " + value[0]);
+
             String dataUrl = pngDataUrl();
             browser.setText("<!doctype html><div id='editor' contenteditable='true'>Edit</div>"
                     + "<img id='im' src='" + dataUrl + "'>"

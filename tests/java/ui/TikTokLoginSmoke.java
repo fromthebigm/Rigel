@@ -44,7 +44,38 @@ public final class TikTokLoginSmoke {
                     "no login controls or captcha frames rendered");
             require(p[6].endsWith("tiktok.com"), "unexpected login host: " + p[6]);
             require(p[7].equals("1"), "TikTok compatibility script not installed");
-            System.out.println("TikTok anonymous login-page smoke passed (no credentials used)");
+
+            browser.evaluateAsync("return Array.from(document.querySelectorAll('button,a,[role=button]')).slice(0,12).map(function(e){"
+                    + "return String(e.innerText||e.getAttribute('aria-label')||e.getAttribute('data-e2e')||e.id||'').trim().slice(0,80)}).join(' || ');",
+                    (value, error) -> System.out.println("TikTok public login controls: " + value));
+            browser.execute("window.__rigelOriginalOpen=window.open;window.__applePopup=null;"
+                    + "window.open=function(){var w=window.__rigelOriginalOpen.apply(this,arguments);"
+                    + "window.__applePopup=w;return w;};"
+                    + "window.__appleClicked=false;var nodes=document.querySelectorAll('button,a,[role=button],[data-e2e*=apple i],[aria-label*=apple i]');"
+                    + "for(var i=0;i<nodes.length;i++){var t=String(nodes[i].innerText||nodes[i].textContent||'')+' '"
+                    + "+String(nodes[i].getAttribute('aria-label')||'')+' '+String(nodes[i].getAttribute('data-e2e')||'')"
+                    + "+' '+String(nodes[i].id||'')+' '+String(nodes[i].className||'');"
+                    + "if(/apple/i.test(t)){nodes[i].click();window.__appleClicked=true;break;}}");
+            pump(display, 8_000);
+            final String[] apple = {""};
+            browser.evaluateAsync("return (window.__appleClicked?'clicked':'missing')+'|'"
+                    + "+(window.__applePopup===null?'null':(window.__applePopup.opener===window?'opener':'no-opener'))"
+                    + "+'|'+location.hostname+'|'+document.readyState+'|'+document.title;",
+                    (value, error) -> apple[0] = String.valueOf(value));
+            pump(display, 300);
+            System.out.println("TikTok Apple login: " + apple[0]);
+            String popup = ui.wk.FFMWKWebView.popupDiagnosticsForTesting();
+            System.out.println("TikTok Apple popup: " + popup);
+            if (apple[0].startsWith("missing|")) {
+                System.out.println("TikTok Apple provider check SKIPPED: this anonymous/region page did not render provider controls; "
+                        + "native OAuth popup URL/opener is covered by the Google lifecycle harness");
+                return;
+            }
+            require(apple[0].startsWith("clicked|"), "Apple login option was not found/clickable");
+            require(apple[0].contains("opener") || apple[0].contains("appleid.apple.com")
+                            || popup.contains("appleid.apple.com"),
+                    "Apple authorization did not open in a real OAuth context: " + apple[0]);
+            System.out.println("TikTok anonymous login-page + Apple OAuth popup smoke passed (no credentials used)");
         } finally {
             shell.dispose(); display.dispose(); proxy.stop();
         }

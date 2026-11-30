@@ -292,12 +292,29 @@ public final class RigelBrowser extends Composite {
 
     public boolean performEditAction(EditAction action) {
         if (action == null || isDisposed()) return false;
+        if (action == EditAction.SELECT_ALL) return selectAllContent();
+        if (action == EditAction.UNDO) return undoOrRedo(false);
+        if (action == EditAction.REDO) return undoOrRedo(true);
         // Never route edit actions through the JNA/ObjC selector bridge from a
-        // bare java process (an unimplemented selector aborts the JVM). Use JS
-        // for both backends; the global key filter deliberately does not
-        // intercept Cmd+C/X/V/A/Z anymore, so real typing/paste reaches the
-        // page natively.
+        // bare java process (an unimplemented selector aborts the JVM).
         return execute("try{document.execCommand('" + action.command + "');}catch(e){}");
+    }
+
+    /** Select the focused field's value, contenteditable contents, or document. */
+    public boolean selectAllContent() {
+        if (isDisposed()) return false;
+        return execute("(function(){var el=document.activeElement;"
+                + "if(el&&(el.tagName==='INPUT'||el.tagName==='TEXTAREA')){el.focus();el.select();return true;}"
+                + "if(el&&el.isContentEditable){try{var r=document.createRange();r.selectNodeContents(el);"
+                + "var s=getSelection();s.removeAllRanges();s.addRange(r);return true;}catch(e){}}"
+                + "try{return document.execCommand('selectAll');}catch(e){return false;}})()");
+    }
+
+    /** WK's native undo stack is document-scoped; focus the active field first
+     *  so Cmd+Z / Cmd+Shift+Z act on the user's current edit, not stale chrome. */
+    public boolean undoOrRedo(boolean redo) {
+        if (isDisposed()) return false;
+        return execute("try{document.execCommand('" + (redo ? "redo" : "undo") + "');}catch(e){}");
     }
 
     /** Copy selected text/images through the page session and native SWT

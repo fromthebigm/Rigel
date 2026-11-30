@@ -28,6 +28,7 @@ public final class FFMWKWebView {
 
     private static final AtomicLong NEXT_HANDLE = new AtomicLong(1);
     private static final Map<Long, WebView> HANDLES = new ConcurrentHashMap<>();
+    private static final Map<Long, WebView> POPUPS = new ConcurrentHashMap<>();
     private static final Map<Long, java.util.ArrayDeque<Long>> TERMINATIONS = new ConcurrentHashMap<>();
     private static volatile boolean delegatesInstalled;
     private static volatile long proxyPort = 8888;
@@ -43,6 +44,8 @@ public final class FFMWKWebView {
         long token;
         MemorySegment controller, view, configuration, contentController;
         MemorySegment parent;
+        MemorySegment window;
+        boolean popup;
         Events events;
         volatile boolean destroyed;
         volatile int normalizeAv1, contentBlocking;
@@ -919,6 +922,12 @@ public final class FFMWKWebView {
                                     MemorySegment.class, MemorySegment.class)),
                     FunctionDescriptor.ofVoid(ValueLayout.ADDRESS, ValueLayout.ADDRESS, ValueLayout.ADDRESS,
                             ValueLayout.ADDRESS), "v@:@@");
+            ObjC.addMethod(c, "windowWillClose:",
+                    ObjC.staticHandle(FFMWKWebView.class, "popupWindowWillClose",
+                            MethodType.methodType(void.class, MemorySegment.class, MemorySegment.class,
+                                    MemorySegment.class)),
+                    FunctionDescriptor.ofVoid(ValueLayout.ADDRESS, ValueLayout.ADDRESS,
+                            ValueLayout.ADDRESS), "v@:@");
             ObjC.addMethod(c, "download:decideDestinationUsingResponse:suggestedFilename:completionHandler:",
                     ObjC.staticHandle(FFMWKWebView.class, "downloadDecideDestination",
                             MethodType.methodType(void.class, MemorySegment.class, MemorySegment.class,
@@ -986,6 +995,10 @@ public final class FFMWKWebView {
         if (System.getProperty("rigel.ffm.diag") != null) System.out.println("[ffm] didFinish");
         WebView w = owner(self);
         if (w != null && w.events != null) w.events.event(w.token, 2, "", "");
+        if (w != null && w.popup && w.window != null) {
+            try { ObjC.callVoid(w.window, "setTitle:", ObjC.call0(webView, "title")); }
+            catch (Throwable ignored) {}
+        }
     }
 
     public static void didReceiveMessage(MemorySegment self, MemorySegment cmd,
@@ -1081,21 +1094,136 @@ public final class FFMWKWebView {
     public static MemorySegment createPopup(MemorySegment self, MemorySegment cmd,
                                              MemorySegment webView, MemorySegment configuration,
                                              MemorySegment action, MemorySegment features) {
-        WebView w = owner(self);
-        if (w != null && w.events != null) {
+        WebView parent = owner(self);
+        if (isWindowedPopup(features)) {
+            try {
+                // WebKit requires this exact configured view synchronously for
+                // window.opener/OAuth. Only presentation is deferred, avoiding
+                // AppKit re-entry inside the UIDelegate call stack.
+                WebView popup = new WebView();
+                popup.popup = true;
+                popup.token = parent == null ? 0 : parent.token;
+                popup.controller = ObjC.allocInit(delegateClass());
+                DelegateRegistry.BY_CONTROLLER.put(popup.controller.address(), popup);
+                MemorySegment alloc = (MemorySegment) ObjC.sendAddress(0).invoke(
+                        webViewClass(), ObjC.sel("alloc"));
+                MethodHandle init = ObjC.LINKER.downcallHandle(ObjC.MSG_SEND,
+                        FunctionDescriptor.of(ValueLayout.ADDRESS, ValueLayout.ADDRESS,
+                                ValueLayout.ADDRESS, ObjC.CGRect, ValueLayout.ADDRESS));
+                popup.view = (MemorySegment) init.invoke(alloc,
+                        ObjC.sel("initWithFrame:configuration:"),
+                        ObjC.rect(ObjC.GLOBAL, 0, 0, 1050, 720), configuration);
+                popup.configuration = configuration; // supplied/retained by the view, not owned here
+                ObjC.callVoid(popup.view, "setNavigationDelegate:", popup.controller);
+                ObjC.callVoid(popup.view, "setUIDelegate:", popup.controller);
+                ObjC.callVoidInt(popup.view, "setAutoresizingMask:", 18);
+                ObjC.callVoidBool(popup.view, "setAllowsBackForwardNavigationGestures:", true);
+                if (ObjC.callBool(popup.view, "respondsToSelector:", ObjC.sel("setInspectable:")))
+                    ObjC.callVoidBool(popup.view, "setInspectable:", true);
+                POPUPS.put(popup.view.address(), popup);
+                org.eclipse.swt.widgets.Display.getDefault().asyncExec(() -> showPopupWindow(popup));
+                return popup.view;
+            } catch (Throwable failure) {
+                return MemorySegment.NULL;
+            }
+        }
+        if (parent != null && parent.events != null) {
             String url = "about:blank";
             try {
                 MemorySegment req = ObjC.call0(action, "request");
                 String requested = ObjC.javaString(ObjC.call0(ObjC.call0(req, "URL"), "absoluteString"));
                 if (requested != null && !requested.isBlank()) url = requested;
             } catch (Throwable ignored) {}
-            // Every popup becomes a managed Rigel tab. Returning an unparented
-            // retained WKWebView for sized popups made them invisible and
-            // leaked native objects/processes. Null tells WebKit the host owns
-            // presentation; the NEW_WINDOW event supplies that presentation.
-            w.events.event(w.token, 7, url, "");
+            // Plain target=_blank/window.open without window features follows
+            // Chrome's tab model; sized OAuth popups keep the native opener.
+            parent.events.event(parent.token, 7, url, "");
         }
         return MemorySegment.NULL;
+    }
+
+    private static boolean isWindowedPopup(MemorySegment features) {
+        try {
+            if (features == null || features.address() == 0) return false;
+            for (String sel : new String[]{"width", "height"}) {
+                MemorySegment v = ObjC.call0(features, sel);
+                if (v != null && v.address() != 0 && ObjC.callDouble(v, "doubleValue") > 0) return true;
+            }
+        } catch (Throwable ignored) {}
+        return false;
+    }
+
+    /** Test-only, non-secret popup URL/title diagnostics; no DOM/cookies. */
+    public static String popupDiagnosticsForTesting() {
+        if (System.getenv("RIGEL_WK_LIFECYCLE_TEST") == null) return "";
+        StringBuilder out = new StringBuilder();
+        for (WebView popup : POPUPS.values()) {
+            try {
+                if (out.length() > 0) out.append(" || ");
+                out.append(ObjC.javaString(ObjC.call0(ObjC.call0(popup.view, "URL"), "absoluteString")))
+                        .append(" | title=").append(ObjC.javaString(ObjC.call0(popup.view, "title")));
+            } catch (Throwable ignored) {}
+        }
+        return out.toString();
+    }
+
+    private static void showPopupWindow(WebView popup) {
+        if (popup == null || popup.destroyed || popup.window != null) return;
+        try {
+            MemorySegment alloc = (MemorySegment) ObjC.sendAddress(0).invoke(
+                    ObjC.cls("NSWindow"), ObjC.sel("alloc"));
+            MethodHandle init = ObjC.LINKER.downcallHandle(ObjC.MSG_SEND,
+                    FunctionDescriptor.of(ValueLayout.ADDRESS, ValueLayout.ADDRESS,
+                            ValueLayout.ADDRESS, ObjC.CGRect, ValueLayout.JAVA_LONG,
+                            ValueLayout.JAVA_LONG, ValueLayout.JAVA_BOOLEAN));
+            popup.window = (MemorySegment) init.invoke(alloc,
+                    ObjC.sel("initWithContentRect:styleMask:backing:defer:"),
+                    ObjC.rect(ObjC.GLOBAL, 0, 0, 1050, 720), 15L, 0L, false);
+            ObjC.callVoid(popup.window, "setTitle:", ObjC.nsString("Rigel"));
+            ObjC.callVoidBool(popup.window, "setReleasedWhenClosed:", false);
+            ObjC.callVoidInt(popup.window, "setSharingType:",
+                    System.getenv("RIGEL_DIAGNOSTIC_CAPTURE") != null ? 1 : 0);
+            ObjC.callVoid(popup.window, "setDelegate:", popup.controller);
+            MemorySegment content = ObjC.call0(popup.window, "contentView");
+            ObjC.callVoid(content, "addSubview:", popup.view);
+            ObjC.callVoid(popup.window, "center");
+            ObjC.callVoid(popup.window, "makeKeyAndOrderFront:", MemorySegment.NULL);
+        } catch (Throwable failure) {
+            deferDestroyPopup(popup);
+        }
+    }
+
+    public static void popupWindowWillClose(MemorySegment self, MemorySegment cmd,
+                                            MemorySegment notification) {
+        WebView popup = owner(self);
+        if (popup != null && popup.popup) deferDestroyPopup(popup);
+    }
+
+    private static void deferDestroyPopup(WebView popup) {
+        if (popup == null) return;
+        org.eclipse.swt.widgets.Display display = org.eclipse.swt.widgets.Display.getDefault();
+        if (!display.isDisposed()) display.asyncExec(() -> destroyPopup(popup));
+    }
+
+    private static void destroyPopup(WebView popup) {
+        if (popup == null || popup.destroyed) return;
+        popup.destroyed = true;
+        if (popup.view != null) POPUPS.remove(popup.view.address());
+        if (popup.controller != null)
+            DelegateRegistry.BY_CONTROLLER.remove(popup.controller.address());
+        try {
+            if (popup.view != null) {
+                ObjC.callVoid(popup.view, "stopLoading");
+                ObjC.callVoid(popup.view, "setNavigationDelegate:", MemorySegment.NULL);
+                ObjC.callVoid(popup.view, "setUIDelegate:", MemorySegment.NULL);
+                ObjC.callVoid(popup.view, "removeFromSuperview");
+            }
+            if (popup.window != null) ObjC.callVoid(popup.window, "close");
+        } catch (Throwable ignored) {
+        } finally {
+            releaseOwned(popup.view);
+            releaseOwned(popup.window);
+            releaseOwned(popup.controller);
+        }
     }
 
     public static void processTerminated(MemorySegment self, MemorySegment cmd, MemorySegment webView) {
@@ -1142,6 +1270,7 @@ public final class FFMWKWebView {
      *  dedicated) via RigelBrowser's native-closed listeners. */
     public static void webViewDidClose(MemorySegment self, MemorySegment cmd, MemorySegment webView) {
         WebView w = owner(self);
+        if (w != null && w.popup) { deferDestroyPopup(w); return; }
         if (w != null && w.events != null && !w.destroyed)
             w.events.event(w.token, 5, "", ""); // MacWKWebView.CLOSED
     }

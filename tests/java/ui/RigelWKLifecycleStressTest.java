@@ -118,11 +118,20 @@ public final class RigelWKLifecycleStressTest {
             require(hidden.execute("window.__rigelOAuthPopup=window.open('"
                             + accountChooser + "','rigel-oauth-stress','width=900,height=700');"),
                     "Google account popup script was rejected");
+            AtomicReference<String> opener = new AtomicReference<>("");
+            hidden.evaluateAsync("return window.__rigelOAuthPopup===null?'null':"
+                    + "(window.__rigelOAuthPopup.opener===window?'yes':'no');",
+                    (value, error) -> opener.set(String.valueOf(value)));
+            pumpUntil(display, () -> "yes".equals(opener.get()), 5_000);
+            require("yes".equals(opener.get()), "OAuth popup lost window.opener: " + opener.get());
             pumpUntil(display,
                     () -> proxy.getBrowserConnectRequestCount() > beforePopups, 15_000);
             require(proxy.getBrowserConnectRequestCount() > beforePopups,
                     "Google account popup did not reach the proxy route");
             pumpFor(display, 5_000);
+            String popupDiagnostics = ui.wk.FFMWKWebView.popupDiagnosticsForTesting();
+            require(popupDiagnostics.contains("accounts.google.com"),
+                    "OAuth popup view has no real account URL: " + popupDiagnostics);
             hidden.execute("if(window.__rigelOAuthPopup)window.__rigelOAuthPopup.close();");
 
             require(hidden.execute("(function(){var n=0,t=setInterval(function(){"

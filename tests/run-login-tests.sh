@@ -8,6 +8,6 @@ trap 'rm -rf "$OUT"' EXIT
   "$ROOT/tests/java/ui/wk/CookiePersistenceTest.java" \
   "$ROOT/tests/java/ui/TikTokLoginSmoke.java"
 for test in ui.wk.CookiePersistenceTest ui.TikTokLoginSmoke; do
-  "$ROOT/jdk/Contents/Home/bin/java" -XstartOnFirstThread --enable-native-access=ALL-UNNAMED \
+  RIGEL_WK_LIFECYCLE_TEST=1 "$ROOT/jdk/Contents/Home/bin/java" -XstartOnFirstThread --enable-native-access=ALL-UNNAMED \
     -cp "$OUT:$ROOT/build/classes:$ROOT/lib/*" "$test"
 done
