@@ -82,6 +82,17 @@ public final class RigelConfigHardeningTest {
         require(settings.getSessionActiveIndex() == 0,
                 "active duplicate did not map to its restored tab");
 
+        settings.setSession(List.of("https://a.test/", "https://b.test/",
+                "https://a.test/", "rigel://home"), 0, List.of(0, 2, 3));
+        require(settings.getSessionPinnedIndexes().equals(List.of(0, 2)),
+                "pinned session indexes did not survive URL deduplication");
+        settings = new Settings();
+        require(settings.getSessionPinnedIndexes().equals(List.of(0, 2)),
+                "pinned session indexes did not persist across reload");
+        settings.setSession(List.of("https://a.test/"), 0);
+        require(settings.getSessionPinnedIndexes().isEmpty(),
+                "unpinned session retained stale pin metadata");
+
         List<String> many = new ArrayList<>();
         for (int i = 0; i < 70; i++) many.add("https://tab" + i + ".test/");
         settings.setSession(many, 69);

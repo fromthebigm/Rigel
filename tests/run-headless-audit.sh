@@ -92,6 +92,13 @@ grep -q 'addMenuItem(edit, "Paste", 0' src/ui/BrowserUI.java || {
 grep -q 'setMovableByWindowBackground:"), false' src/ui/WindowChrome.java || {
   echo "FAIL: Cocoa window background dragging can hijack tabs" >&2; exit 1;
 }
+# Pinned tabs survive Close Other and remain part of session metadata.
+grep -q 'tab == keep || tab.pinned' src/ui/TabManager.java || {
+  echo "FAIL: Close Other Tabs can close pinned tabs" >&2; exit 1;
+}
+grep -q 'getSessionPinnedIndexes' src/config/Settings.java || {
+  echo "FAIL: pinned session persistence missing" >&2; exit 1;
+}
 # Chrome navigation parity guards.
 grep -q 'e.keyCode == SWT.F6' src/ui/BrowserUI.java || { echo "FAIL: F6 omnibox focus missing" >&2; exit 1; }
 grep -q 'e.keyCode == SWT.ARROW_LEFT || e.keyCode == SWT.ARROW_RIGHT' src/ui/BrowserUI.java || {

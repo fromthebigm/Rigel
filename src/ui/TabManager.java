@@ -1377,6 +1377,8 @@ public class TabManager {
         public       boolean   loading;
         /** Explicit user mute; background playback remains allowed by default. */
         public       boolean   muted;
+        /** Pinned tabs stay left, compact, and survive Close Other/session restore. */
+        public       boolean   pinned;
         public       int       progress;
         long navigationGeneration;
         long renderedHomeVersion;
@@ -1766,6 +1768,40 @@ public class TabManager {
         switchTo(activeIndex);
     }
 
+    public void toggleTabPinned(TabData tab) {
+        if (tab == null || !tabs.contains(tab)) return;
+        tab.pinned = !tab.pinned;
+        reorderPinnedTabs();
+        ui.onTabsChanged();
+    }
+
+    public void restorePinnedState(List<Integer> indexes) {
+        if (indexes == null) return;
+        for (int index : indexes) if (index >= 0 && index < tabs.size()) tabs.get(index).pinned = true;
+        reorderPinnedTabs();
+    }
+
+    private void reorderPinnedTabs() {
+        TabData active = activeTab();
+        List<TabData> ordered = new ArrayList<>(tabs.size());
+        for (TabData tab : tabs) if (tab.pinned) ordered.add(tab);
+        for (TabData tab : tabs) if (!tab.pinned) ordered.add(tab);
+        tabs.clear(); tabs.addAll(ordered);
+        if (active != null) activeIndex = tabs.indexOf(active);
+    }
+
+    public int pinnedTabCount() {
+        int count = 0;
+        for (TabData tab : tabs) if (tab.pinned) count++;
+        return count;
+    }
+
+    public List<Integer> getPinnedIndexes() {
+        List<Integer> indexes = new ArrayList<>();
+        for (int i = 0; i < tabs.size(); i++) if (tabs.get(i).pinned) indexes.add(i);
+        return indexes;
+    }
+
     /** Chrome-style per-tab mute toggle; no global audio policy changes. */
     public void toggleTabMuted(TabData tab) {
         if (tab == null || !tabs.contains(tab)) return;
@@ -1816,6 +1852,11 @@ public class TabManager {
         if (tab == null || contentArea == null || contentArea.isDisposed()) return;
         int from = tabs.indexOf(tab);
         if (from < 0 || tabs.size() < 2 || targetIndex < 0 || targetIndex > tabs.size()) return;
+        int pinned = pinnedTabCount();
+        // Pinned tabs remain inside the leading pinned group; ordinary tabs
+        // cannot be dragged into it. Visual and model order therefore agree.
+        if (tab.pinned) targetIndex = Math.min(targetIndex, pinned);
+        else targetIndex = Math.max(targetIndex, pinned);
         int to = targetIndex > from ? targetIndex - 1 : targetIndex;
         if (to == from || to < 0 || to > tabs.size() - 1) return;
         TabData active = activeTab();
@@ -1966,7 +2007,7 @@ public class TabManager {
         if (keep == null || !tabs.contains(keep) || tabs.size() < 2) return;
         for (int i = tabs.size() - 1; i >= 0; i--) {
             TabData tab = tabs.get(i);
-            if (tab == keep) continue;
+            if (tab == keep || tab.pinned) continue;
             rememberClosed(tab);
             ui.onBrowserClosing(tab.browser);
             tabs.remove(i);

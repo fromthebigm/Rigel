@@ -99,6 +99,17 @@ public final class BrowserApplication {
                 } catch (NumberFormatException ignored) {}
             }
             scheduleCookieAutosave();
+            if (System.getenv("RIGEL_MULTI_WINDOW_SMOKE") != null && !windows.isEmpty()) {
+                settings.setRestoreSessionEnabled(true);
+                BrowserUI initial = windows.get(0);
+                openWindow(false, "about:blank", -1, -1);
+                windows.get(windows.size() - 1).toggleActiveTabPinned();
+                display.timerExec(500, () -> {
+                    if (initial.getShell() != null && !initial.getShell().isDisposed())
+                        initial.getShell().dispose();
+                    display.timerExec(500, this::quit);
+                });
+            }
             while (!display.isDisposed() && !windows.isEmpty()) {
                 if (!display.readAndDispatch()) display.sleep();
             }
@@ -159,6 +170,31 @@ public final class BrowserApplication {
 
     /** Last chance to preserve a login created after the latest autosave.
      *  Runs before the window's WK children are disposed and is hard-capped. */
+    /** Capture every open window, not only the initial restore window. */
+    private void saveAggregateSession() {
+        try {
+            if (!settings.isRestoreSessionEnabled()) { settings.clearSession(); return; }
+            java.util.List<SessionRestore.WindowState> states = new java.util.ArrayList<>();
+            org.eclipse.swt.widgets.Shell activeShell = display.getActiveShell();
+            boolean anyActive = false;
+            for (BrowserUI window : windows) {
+                boolean active = window.getShell() == activeShell;
+                anyActive |= active;
+                states.add(new SessionRestore.WindowState(window.sessionUrls(),
+                        window.sessionActiveIndex(), active, window.sessionPinnedIndexes()));
+            }
+            if (!anyActive && !states.isEmpty()) {
+                SessionRestore.WindowState first = states.get(0);
+                states.set(0, new SessionRestore.WindowState(first.urls(), first.activeIndex(), true,
+                        first.pinnedIndexes()));
+            }
+            SessionRestore.Snapshot snapshot = SessionRestore.aggregate(states);
+            settings.setSession(snapshot.urls(), snapshot.activeIndex(), snapshot.pinnedIndexes());
+        } catch (Throwable failure) {
+            System.err.println("[Rigel] Multi-window session save failed: " + failure.getMessage());
+        }
+    }
+
     private void flushCookiesBeforeWindowClose() {
         if (lastCookieSnapshotOkAt != 0
                 && System.nanoTime() - lastCookieSnapshotOkAt < 2_000_000_000L) return;
@@ -302,7 +338,10 @@ public final class BrowserApplication {
                     // empty window list and quit mid-drag.
                     (url, px, py) -> openWindow(false, url, px, py),
                     this::quit,
-                    this::flushCookiesBeforeWindowClose,
+                    () -> {
+                        flushCookiesBeforeWindowClose();
+                        if (quitting) window.suppressSessionSaveOnClose();
+                    },
                     () -> {
                         windows.remove(window);
                         if (windows.isEmpty()) armQuitWatchdog();
@@ -330,6 +369,7 @@ public final class BrowserApplication {
     private void quit() {
         if (quitting) return;
         quitting = true;
+        saveAggregateSession();
         armQuitWatchdog();
         for (BrowserUI window : List.copyOf(windows)) {
             try {

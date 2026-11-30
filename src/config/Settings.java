@@ -66,6 +66,7 @@ public class Settings {
     private static final String K_RESTORE_TABS  = "session.restore.enabled";
     private static final String K_SESSION_URLS  = "session.urls";
     private static final String K_SESSION_INDEX = "session.active";
+    private static final String K_SESSION_PINNED = "session.pinned.indexes";
     private static final String K_GLASS_CHROME  = "appearance.glass.chrome";
     private static final String K_AV1_NORMALIZE_ALL = "media.av1.normalize.all-sites";
     private static final String K_WEB_INPUT_SITE_MODES = "input.web.site.modes";
@@ -87,6 +88,14 @@ public class Settings {
     }
 
     private static Path distRoot() {
+        // run-rigel.sh passes the actual portable folder explicitly. Never
+        // derive state from a symlinked/code-source location when it is set:
+        // moved copies and isolated harnesses must keep their own profile.
+        String configured = System.getProperty("rigel.root");
+        if (configured != null && !configured.isBlank()) {
+            try { return Paths.get(configured).toAbsolutePath().normalize(); }
+            catch (Exception ignored) {}
+        }
         try {
             URI location = Settings.class.getProtectionDomain().getCodeSource().getLocation().toURI();
             Path path = Paths.get(location).toAbsolutePath().normalize();
@@ -629,8 +638,15 @@ public class Settings {
         return storedSession().activeIndex;
     }
 
+    public List<Integer> getSessionPinnedIndexes() { return storedSession().pinnedIndexes; }
+
     public void setSession(List<String> urls, int activeIndex) {
-        SessionData session = sanitizeSession(urls == null ? List.of() : urls, activeIndex);
+        setSession(urls, activeIndex, List.of());
+    }
+
+    public void setSession(List<String> urls, int activeIndex, List<Integer> pinnedIndexes) {
+        SessionData session = sanitizeSession(urls == null ? List.of() : urls, activeIndex,
+                pinnedIndexes == null ? List.of() : pinnedIndexes);
         List<String> safe = session.urls;
         if (safe.isEmpty()) {
             props.remove(K_SESSION_URLS);
@@ -639,6 +655,9 @@ public class Settings {
             props.setProperty(K_SESSION_URLS, String.join("\n", safe));
             props.setProperty(K_SESSION_INDEX, Integer.toString(session.activeIndex));
         }
+        if (session.pinnedIndexes.isEmpty()) props.remove(K_SESSION_PINNED);
+        else props.setProperty(K_SESSION_PINNED, session.pinnedIndexes.stream()
+                .map(String::valueOf).collect(java.util.stream.Collectors.joining(",")));
         save();
     }
 
@@ -650,11 +669,22 @@ public class Settings {
             requestedIndex = 0;
         }
         String raw = props.getProperty(K_SESSION_URLS, "");
-        return sanitizeSession(raw.lines()::iterator, requestedIndex);
+        List<Integer> pinned = new ArrayList<>();
+        for (String part : props.getProperty(K_SESSION_PINNED, "").split(",")) {
+            try { if (!part.isBlank()) pinned.add(Integer.parseInt(part.trim())); }
+            catch (NumberFormatException ignored) {}
+        }
+        return sanitizeSession(raw.lines()::iterator, requestedIndex, pinned);
     }
 
     private static SessionData sanitizeSession(Iterable<String> candidates, int requestedIndex) {
+        return sanitizeSession(candidates, requestedIndex, List.of());
+    }
+
+    private static SessionData sanitizeSession(Iterable<String> candidates, int requestedIndex,
+                                                List<Integer> pinnedCandidates) {
         List<String> safe = new ArrayList<>();
+        List<Integer> safePinned = new ArrayList<>();
         Map<String, Integer> safeIndexes = new LinkedHashMap<>();
         int safeActiveIndex = 0;
         long nearestActiveDistance = Long.MAX_VALUE;
@@ -669,6 +699,8 @@ public class Settings {
                     safe.add(clean);
                 }
                 if (restoredIndex != null) {
+                    if (pinnedCandidates.contains(originalIndex) && !safePinned.contains(restoredIndex))
+                        safePinned.add(restoredIndex);
                     long distance = Math.abs((long) originalIndex - Math.max(0, requestedIndex));
                     if (distance < nearestActiveDistance) {
                         nearestActiveDistance = distance;
@@ -678,10 +710,10 @@ public class Settings {
             }
             originalIndex++;
         }
-        return new SessionData(safe, safeActiveIndex);
+        return new SessionData(safe, safeActiveIndex, List.copyOf(safePinned));
     }
 
-    private record SessionData(List<String> urls, int activeIndex) {}
+    private record SessionData(List<String> urls, int activeIndex, List<Integer> pinnedIndexes) {}
 
     private static String sanitizeSessionUrl(String value) {
         if (value == null) return "";

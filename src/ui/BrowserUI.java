@@ -179,6 +179,7 @@ public class BrowserUI {
     private Runnable windowClosedAction = () -> {};
     private Runnable settingsChangedAction = () -> {};
     private boolean restoreSessionOnOpen;
+    private boolean suppressSessionSaveOnClose;
     private String  initialTabUrl;
     private int     initialWindowX = -1;
     private int     initialWindowY = -1;
@@ -525,6 +526,7 @@ public class BrowserUI {
                 for (String url : urls) {
                     tabManager.createTab("Restored Tab", url);
                 }
+                tabManager.restorePinnedState(settings.getSessionPinnedIndexes());
                 tabManager.switchTo(Math.max(0, Math.min(settings.getSessionActiveIndex(), urls.size() - 1)));
                 return;
             }
@@ -533,13 +535,34 @@ public class BrowserUI {
     }
 
     private void saveSession() {
-        if (!restoreSessionOnOpen || settings == null || tabManager == null) return;
+        if (suppressSessionSaveOnClose || settings == null || tabManager == null) return;
         if (settings.isRestoreSessionEnabled()) {
-            settings.setSession(tabManager.getOpenUrls(), tabManager.getActiveIndex());
+            settings.setSession(tabManager.getOpenUrls(), tabManager.getActiveIndex(),
+                    tabManager.getPinnedIndexes());
         } else {
             settings.clearSession();
         }
     }
+
+    void toggleActiveTabPinned() {
+        if (tabManager != null) {
+            int index = tabManager.getActiveIndex();
+            if (index >= 0 && index < tabManager.getTabs().size())
+                tabManager.toggleTabPinned(tabManager.getTabs().get(index));
+        }
+    }
+
+    java.util.List<String> sessionUrls() {
+        return tabManager == null ? java.util.List.of() : tabManager.getOpenUrls();
+    }
+
+    int sessionActiveIndex() { return tabManager == null ? 0 : tabManager.getActiveIndex(); }
+
+    java.util.List<Integer> sessionPinnedIndexes() {
+        return tabManager == null ? java.util.List.of() : tabManager.getPinnedIndexes();
+    }
+
+    void suppressSessionSaveOnClose() { suppressSessionSaveOnClose = true; }
 
     // ── Color allocation ─────────────────────────────────────────────────────
 
@@ -1406,6 +1429,7 @@ public class BrowserUI {
     }
 
     private String tabMark(TabManager.TabData tab) {
+        if (tab != null && tab.pinned) return "P";
         if (tab != null && tab.muted) return "M";
         String url = tab == null ? "" : tab.url;
         if (url != null && url.startsWith("rigel://")) return "R";
@@ -1542,6 +1566,10 @@ public class BrowserUI {
             dragArmedControl.redraw();
         }
         int insertion = sidebarMode ? computeTabInsertion(here) : computeLiveDropIndex(here);
+        if (insertion >= 0 && dragArmedTab.pinned)
+            insertion = Math.min(insertion, tabManager.pinnedTabCount());
+        else if (insertion >= 0)
+            insertion = Math.max(insertion, tabManager.pinnedTabCount());
         if (sidebarMode && insertion < 0) return;
         if (insertion != tabDragInsertion && insertion >= 0) {
             tabDragInsertion = insertion;
@@ -1825,6 +1853,12 @@ public class BrowserUI {
         Menu menu = new Menu(controls[0]);
         addMenuItem(menu, "New Tab", () -> tabManager.createTab("New Tab", "rigel://home"));
         addMenuItem(menu, "Duplicate Tab", () -> tabManager.duplicateTab(tab));
+        MenuItem pin = new MenuItem(menu, SWT.PUSH);
+        pin.addSelectionListener(new org.eclipse.swt.events.SelectionAdapter() {
+            @Override public void widgetSelected(org.eclipse.swt.events.SelectionEvent e) {
+                tabManager.toggleTabPinned(tab);
+            }
+        });
         MenuItem mute = new MenuItem(menu, SWT.PUSH);
         mute.addSelectionListener(new org.eclipse.swt.events.SelectionAdapter() {
             @Override public void widgetSelected(org.eclipse.swt.events.SelectionEvent e) {
@@ -1841,6 +1875,7 @@ public class BrowserUI {
         menu.addListener(SWT.Show, e -> {
             closeOthers.setEnabled(tabManager.getTabs().size() > 1
                     && tabManager.getTabs().contains(tab));
+            pin.setText(tab.pinned ? "Unpin Tab" : "Pin Tab");
             mute.setText(tab.muted ? "Unmute Tab" : "Mute Tab");
         });
         for (Control control : controls) {
@@ -1932,6 +1967,7 @@ public class BrowserUI {
         setAccessibleName(tabControl, "Tab: " + title);
         tabControl.setToolTipText(title
                 + ((tab.url == null || tab.url.isBlank()) ? "" : "\n" + tab.url)
+                + (tab.pinned ? "\nPinned" : "")
                 + (tab.muted ? "\nMuted" : "")
                 + "\n" + webKitMemorySummary());
         tabControl.getAccessible().addAccessibleControlListener(new AccessibleControlAdapter() {
@@ -2020,7 +2056,7 @@ public class BrowserUI {
 
     private void renderTopBarTab(TabManager.TabData tab, boolean active, int tabWidth) {
         Canvas control = new Canvas(tabStripRow, SWT.NO_BACKGROUND | SWT.DOUBLE_BUFFERED);
-        control.setLayoutData(new RowData(tabWidth, TOP_TAB_STRIP_HEIGHT));
+        control.setLayoutData(new RowData(tab.pinned ? 56 : tabWidth, TOP_TAB_STRIP_HEIGHT));
         Color passiveBg = chromeDeepWidgetBackground();
         boolean[] hover = {false};
         boolean[] closeHot = {false};
@@ -2086,14 +2122,15 @@ public class BrowserUI {
             gc.setForeground(active ? colTextAccent : colTextMuted);
             String mark = tabMark(tab);
             Point markSize = gc.textExtent(mark);
-            gc.drawText(mark, ox + 12, Math.max(0, (size.y - markSize.y) / 2), true);
+            gc.drawText(mark, ox + (tab.pinned ? (size.x - markSize.x) / 2 : 12),
+                    Math.max(0, (size.y - markSize.y) / 2), true);
 
             // Hover memory readout (Chrome hovercard-equivalent): painted
             // into the tab itself so it is impossible to miss, taking width
             // away from the title only while hovered.
             String memoryLabel = null;
             int memoryWidth = 0;
-            if (hover[0] && !dragged) {
+            if (hover[0] && !dragged && !tab.pinned) {
                 long mb = webKitMemoryMb();
                 if (mb >= 0) {
                     memoryLabel = mb + " MB";
@@ -2105,7 +2142,7 @@ public class BrowserUI {
             gc.setFont(fontTab);
             gc.setForeground(tab.sleeping ? colTextMuted
                     : active ? colTextPrimary : colTextMuted);
-            String raw = tab.title == null || tab.title.isBlank() ? "New Tab" : tab.title;
+            String raw = tab.pinned ? "" : (tab.title == null || tab.title.isBlank() ? "New Tab" : tab.title);
             String fitted = ellipsize(gc, raw, Math.max(20, size.x - 76 - memoryWidth));
             Point textSize = gc.textExtent(fitted);
             gc.drawText(fitted, ox + 34, Math.max(0, (size.y - textSize.y) / 2), true);
@@ -2118,7 +2155,7 @@ public class BrowserUI {
                         Math.max(0, (size.y - ms.y) / 2), true);
             }
 
-            if (active || hover[0]) {
+            if ((active || hover[0]) && !tab.pinned) {
                 gc.setForeground(closeHot[0] ? colTextPrimary : colTextMuted);
                 drawCloseGlyph(gc, ox + size.x - 18, size.y / 2);
             }
@@ -2213,7 +2250,7 @@ public class BrowserUI {
             gc.setFont(fontSideTab);
             gc.setForeground(tab.sleeping ? colTextMuted
                     : active ? colTextPrimary : colTextMuted);
-            String raw = tab.title == null || tab.title.isBlank() ? "New Tab" : tab.title;
+            String raw = tab.pinned ? "" : (tab.title == null || tab.title.isBlank() ? "New Tab" : tab.title);
             String fitted = ellipsize(gc, raw, Math.max(24, size.x - 82));
             Point textSize = gc.textExtent(fitted);
             gc.drawText(fitted, 43, Math.max(0, (size.y - textSize.y) / 2), true);

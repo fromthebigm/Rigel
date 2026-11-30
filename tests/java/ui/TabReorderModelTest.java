@@ -26,6 +26,18 @@ public final class TabReorderModelTest {
             require(a.muted, "mute did not set per-tab state");
             manager.toggleTabMuted(a);
             require(!a.muted, "unmute did not clear per-tab state");
+            manager.toggleTabPinned(a);
+            manager.toggleTabPinned(c);
+            require(order(manager).equals("ACB"), "pinned tabs did not move left: " + order(manager));
+            require(manager.getPinnedIndexes().equals(java.util.List.of(0, 1)), "pin indexes wrong");
+            manager.moveTab(b, 0);
+            require(order(manager).equals("ACB"), "ordinary tab entered pinned group: " + order(manager));
+            manager.moveTab(c, 0);
+            require(order(manager).equals("CAB"), "pinned tab could not move within pinned group: " + order(manager));
+            manager.moveTab(c, 3);
+            require(order(manager).equals("ACB"), "pinned tab escaped pinned group: " + order(manager));
+            manager.toggleTabPinned(c);
+            require(manager.getPinnedIndexes().equals(java.util.List.of(0)), "unpin state wrong");
             System.out.println("Tab reorder model passed: left/middle/right/no-op destinations preserve model order");
         } finally {
             manager.shutdown();
