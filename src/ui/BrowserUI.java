@@ -3436,6 +3436,53 @@ public class BrowserUI {
         return path;
     }
 
+    private void showSitePermissionsDialog() {
+        Shell d = new Shell(shell, SWT.DIALOG_TRIM | SWT.RESIZE);
+        d.setText("Site Permissions");
+        d.setSize(700, 480);
+        d.setLayout(new GridLayout(1, false));
+        d.setBackground(colNavBg);
+        Label intro = new Label(d, SWT.WRAP);
+        intro.setText("Camera and microphone decisions by site. Incognito decisions are memory-only and clear when the last incognito window closes.");
+        intro.setBackground(colNavBg); intro.setForeground(colTextMuted);
+        intro.setLayoutData(new GridData(SWT.FILL, SWT.TOP, true, false));
+        Table table = new Table(d, SWT.BORDER | SWT.SINGLE | SWT.FULL_SELECTION);
+        table.setHeaderVisible(true); table.setLinesVisible(true);
+        table.setBackground(colAddrBg); table.setForeground(colAddrFg);
+        TableColumn origin = new TableColumn(table, SWT.LEFT); origin.setText("Site"); origin.setWidth(430);
+        TableColumn decision = new TableColumn(table, SWT.LEFT); decision.setText("Decision"); decision.setWidth(170);
+        table.setLayoutData(new GridData(SWT.FILL, SWT.FILL, true, true));
+        Runnable refresh = () -> {
+            table.removeAll();
+            for (var entry : config.SitePermissions.all().entrySet()) {
+                TableItem item = new TableItem(table, SWT.NONE);
+                item.setText(new String[]{entry.getKey(),
+                        entry.getValue() == config.SitePermissions.Decision.ALLOW ? "Allow" : "Deny"});
+                item.setData(entry.getKey());
+            }
+        };
+        refresh.run();
+        Composite buttons = dialogButtonRow(d);
+        Button allow = new Button(buttons, SWT.PUSH); allow.setText("Allow");
+        Button deny = new Button(buttons, SWT.PUSH); deny.setText("Deny");
+        Button clear = new Button(buttons, SWT.PUSH); clear.setText("Clear Decision");
+        Button close = new Button(buttons, SWT.PUSH); close.setText("Close");
+        allow.addListener(SWT.Selection, e -> {
+            for (TableItem item : table.getSelection()) config.SitePermissions.set(item.getData().toString(), true);
+            refresh.run();
+        });
+        deny.addListener(SWT.Selection, e -> {
+            for (TableItem item : table.getSelection()) config.SitePermissions.set(item.getData().toString(), false);
+            refresh.run();
+        });
+        clear.addListener(SWT.Selection, e -> {
+            for (TableItem item : table.getSelection()) config.SitePermissions.clear(item.getData().toString());
+            refresh.run();
+        });
+        close.addListener(SWT.Selection, e -> d.close());
+        openDialogCentered(d);
+    }
+
     private void showHistoryDialog() {
         Shell d = new Shell(shell, SWT.DIALOG_TRIM | SWT.RESIZE);
         trackUtilityShell(d);
@@ -5229,6 +5276,10 @@ public class BrowserUI {
             history.clear();
             presentStatus("History cleared");
         });
+
+        Button permissions = new Button(privacyPage, SWT.PUSH);
+        permissions.setText("Site Permissions…");
+        permissions.addListener(SWT.Selection, e -> showSitePermissionsDialog());
 
         // ── Search page ─────────────────────────────────────────────────
         Composite searchPage = settingsPage(tabs, "Search", 1);

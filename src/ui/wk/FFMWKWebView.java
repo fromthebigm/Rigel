@@ -106,6 +106,15 @@ public final class FFMWKWebView {
     /** Close the last incognito window only after its views are destroyed. */
     public static synchronized void clearIncognitoStore() {
         for (WebView view : HANDLES.values()) if (view.incognito && !view.destroyed) return;
+        for (java.util.Iterator<PermissionRequest> it = PERMISSION_QUEUE.iterator(); it.hasNext();) {
+            PermissionRequest request = it.next();
+            if (request.incognito()) {
+                invokeBlock(request.block(), 0L);
+                releaseBlock(request.block());
+                it.remove();
+            }
+        }
+        INCOGNITO_DECISIONS.clear();
         for (WebView popup : POPUPS.values().toArray(new WebView[0])) {
             if (popup.incognito && !popup.destroyed) {
                 deferDestroyPopup(popup);
@@ -1415,27 +1424,113 @@ public final class FFMWKWebView {
     /** AVCaptureDevice + user decisionBlock. Never sleep on the WK/AppKit
      *  thread: notDetermined is allowed through to macOS's own capture prompt,
      *  and explicitly denied/restricted camera+mic is denied immediately. */
+    private record PermissionRequest(String origin, MemorySegment block, boolean incognito) {}
+    private static final java.util.ArrayDeque<PermissionRequest> PERMISSION_QUEUE = new java.util.ArrayDeque<>();
+    private static final java.util.Map<String, config.SitePermissions.Decision> INCOGNITO_DECISIONS = new java.util.HashMap<>();
+    private static boolean permissionAlertShowing;
+
     public static void requestMediaCapture(MemorySegment self, MemorySegment cmd,
                                            MemorySegment origin, MemorySegment decisionBlock) {
         try {
-            MemorySegment videoType = ObjC.nsString("vide");
-            MemorySegment audioType = ObjC.nsString("soun");
-            int videoStatus = ObjC.callInt(ObjC.cls("AVCaptureDevice"), "authorizationStatusForMediaType:", videoType);
-            int audioStatus = ObjC.callInt(ObjC.cls("AVCaptureDevice"), "authorizationStatusForMediaType:", audioType);
-            // AVAuthorizationStatus: 0 notDetermined, 1 restricted, 2 denied, 3 authorized.
-            boolean videoOk = videoStatus == 3, audioOk = audioStatus == 3;
-            boolean videoDenied = videoStatus == 1 || videoStatus == 2;
-            boolean audioDenied = audioStatus == 1 || audioStatus == 2;
-            // Do not require BOTH camera and mic: a camera-only page used to be
-            // denied because mic stayed notDetermined. Allow if the requested
-            // capability is authorized (or macOS will still prompt at capture
-            // time); deny only when everything relevant is denied/restricted.
-            long decision = (videoOk || audioOk) ? 1L : (videoDenied && audioDenied) ? 0L : 1L;
-            invokeBlock(decisionBlock, decision);
+            WebView view = owner(self);
+            boolean incognito = view != null && view.incognito;
+            String originKey = originKey(origin);
+            if (systemCaptureDenied()) { invokeBlock(decisionBlock, 0L); return; }
+            config.SitePermissions.Decision stored = incognito
+                    ? INCOGNITO_DECISIONS.getOrDefault(originKey, config.SitePermissions.Decision.ASK)
+                    : config.SitePermissions.get(originKey);
+            if (stored == config.SitePermissions.Decision.ALLOW) { invokeBlock(decisionBlock, 1L); return; }
+            if (stored == config.SitePermissions.Decision.DENY) { invokeBlock(decisionBlock, 0L); return; }
+            PERMISSION_QUEUE.add(new PermissionRequest(originKey, copyBlock(decisionBlock), incognito));
+            org.eclipse.swt.widgets.Display.getDefault().asyncExec(FFMWKWebView::showNextPermission);
         } catch (Throwable t) {
             System.err.println("[ffm] media capture request failed: " + t);
             invokeBlock(decisionBlock, 0L);
         }
+    }
+
+    private static volatile boolean avFoundationLoaded;
+
+    private static void ensureAVFoundation() {
+        if (avFoundationLoaded) return;
+        try {
+            SymbolLookup.libraryLookup(
+                    "/System/Library/Frameworks/AVFoundation.framework/AVFoundation", ObjC.GLOBAL);
+            avFoundationLoaded = true;
+        } catch (Throwable ignored) {}
+    }
+
+    private static boolean systemCaptureDenied() {
+        ensureAVFoundation();
+        MemorySegment videoType = ObjC.nsString("vide");
+        MemorySegment audioType = ObjC.nsString("soun");
+        int video = ObjC.callInt(ObjC.cls("AVCaptureDevice"), "authorizationStatusForMediaType:", videoType);
+        int audio = ObjC.callInt(ObjC.cls("AVCaptureDevice"), "authorizationStatusForMediaType:", audioType);
+        boolean videoDenied = video == 1 || video == 2;
+        boolean audioDenied = audio == 1 || audio == 2;
+        return videoDenied && audioDenied;
+    }
+
+    private static String originKey(MemorySegment origin) {
+        try {
+            String scheme = ObjC.javaString(ObjC.call0(origin, "protocol"));
+            String host = ObjC.javaString(ObjC.call0(origin, "host"));
+            long port = ObjC.callLong(origin, "port");
+            boolean defaultPort = (scheme.equalsIgnoreCase("https") && port == 443)
+                    || (scheme.equalsIgnoreCase("http") && port == 80) || port <= 0;
+            return config.SitePermissions.normalizeOrigin(scheme + "://" + host + (defaultPort ? "" : ":" + port));
+        } catch (Throwable ignored) { return "unknown://origin"; }
+    }
+
+    private static void showNextPermission() {
+        if (permissionAlertShowing) return;
+        PermissionRequest request = PERMISSION_QUEUE.poll();
+        if (request == null) return;
+        permissionAlertShowing = true;
+        long decision = 0;
+        boolean remember = false;
+        try {
+            MemorySegment alert = ObjC.allocInit(ObjC.cls("NSAlert"));
+            ObjC.callVoid(alert, "setMessageText:", ObjC.nsString("Allow camera and microphone?"));
+            ObjC.callVoid(alert, "setInformativeText:", ObjC.nsString(request.origin()
+                    + " wants to access your camera and microphone."));
+            ObjC.callVoidInt(alert, "setAlertStyle:", 1);
+            ObjC.callVoid(alert, "addButtonWithTitle:", ObjC.nsString("Allow Once"));
+            ObjC.callVoid(alert, "addButtonWithTitle:", ObjC.nsString("Always Allow"));
+            ObjC.callVoid(alert, "addButtonWithTitle:", ObjC.nsString("Deny"));
+            int result = ObjC.callInt(alert, "runModal");
+            if (result == 1000) { decision = 1; remember = false; }
+            else if (result == 1001) { decision = 1; remember = true; }
+            else { decision = 0; remember = true; }
+            ObjC.callVoid(alert, "release");
+        } catch (Throwable failure) {
+            decision = 0; remember = true;
+        } finally {
+            if (remember) {
+                if (request.incognito()) INCOGNITO_DECISIONS.put(request.origin(),
+                        decision == 1 ? config.SitePermissions.Decision.ALLOW : config.SitePermissions.Decision.DENY);
+                else config.SitePermissions.set(request.origin(), decision == 1);
+            }
+            invokeBlock(request.block(), decision);
+            releaseBlock(request.block());
+            permissionAlertShowing = false;
+            org.eclipse.swt.widgets.Display.getDefault().asyncExec(FFMWKWebView::showNextPermission);
+        }
+    }
+
+    private static MemorySegment copyBlock(MemorySegment block) {
+        try {
+            return (MemorySegment) ObjC.LINKER.downcallHandle(
+                    ObjC.LINKER.defaultLookup().find("_Block_copy").orElseThrow(),
+                    FunctionDescriptor.of(ValueLayout.ADDRESS, ValueLayout.ADDRESS)).invoke(block);
+        } catch (Throwable failure) { throw new RuntimeException(failure); }
+    }
+
+    private static void releaseBlock(MemorySegment block) {
+        try {
+            ObjC.LINKER.downcallHandle(ObjC.LINKER.defaultLookup().find("_Block_release").orElseThrow(),
+                    FunctionDescriptor.ofVoid(ValueLayout.ADDRESS)).invoke(block);
+        } catch (Throwable ignored) {}
     }
 
     private static String safeString(String s) { return s == null ? "" : s; }
