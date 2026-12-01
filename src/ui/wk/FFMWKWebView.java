@@ -992,6 +992,12 @@ public final class FFMWKWebView {
                                     long.class, MemorySegment.class, MemorySegment.class)),
                     FunctionDescriptor.ofVoid(ValueLayout.ADDRESS, ValueLayout.ADDRESS,
                             ValueLayout.JAVA_LONG, ValueLayout.ADDRESS, ValueLayout.ADDRESS), "v@:q@@");
+            ObjC.addMethod(c, "webView:decidePolicyForNavigationResponse:decisionHandler:",
+                    ObjC.staticHandle(FFMWKWebView.class, "decideResponsePolicy",
+                            MethodType.methodType(void.class, MemorySegment.class, MemorySegment.class,
+                                    MemorySegment.class, MemorySegment.class, MemorySegment.class)),
+                    FunctionDescriptor.ofVoid(ValueLayout.ADDRESS, ValueLayout.ADDRESS,
+                            ValueLayout.ADDRESS, ValueLayout.ADDRESS, ValueLayout.ADDRESS), "v@:@@@");
             ObjC.addMethod(c, "requestMediaCapturePermissionForOrigin:decisionBlock:",
                     ObjC.staticHandle(FFMWKWebView.class, "requestMediaCapture",
                             MethodType.methodType(void.class, MemorySegment.class, MemorySegment.class,
@@ -1135,6 +1141,12 @@ public final class FFMWKWebView {
             if (nsUrl == null || nsUrl.address() == 0) return;
             MemorySegment request = (MemorySegment) ObjC.sendAddress(1).invoke(ObjC.cls("NSURLRequest"),
                     ObjC.sel("requestWithURL:"), nsUrl);
+            beginDownload(w, request);
+        } catch (Throwable ignored) {}
+    }
+
+    private static void beginDownload(WebView w, MemorySegment request) {
+        try {
             java.lang.invoke.MethodHandle boundStart = java.lang.invoke.MethodHandles.insertArguments(
                     ObjC.staticHandle(FFMWKWebView.class, "downloadStarted",
                             MethodType.methodType(void.class, long.class, MemorySegment.class,
@@ -1144,6 +1156,40 @@ public final class FFMWKWebView {
                             ValueLayout.ADDRESS));
             ObjC.callVoid(w.view, "startDownloadUsingRequest:completionHandler:", request, block);
         } catch (Throwable ignored) {}
+    }
+
+    /** Attachment/unsupported-MIME responses become explicit downloads rather
+     *  than a failed navigation or WebKit's self-cancelling download morph. */
+    public static void decideResponsePolicy(MemorySegment self, MemorySegment cmd,
+                                            MemorySegment webView, MemorySegment response,
+                                            MemorySegment decisionHandler) {
+        try {
+            WebView w = owner(self);
+            MemorySegment urlResponse = ObjC.call0(response, "response");
+            boolean attachment = false;
+            if (ObjC.callBool(urlResponse, "respondsToSelector:", ObjC.sel("allHeaderFields"))) {
+                MemorySegment headers = ObjC.call0(urlResponse, "allHeaderFields");
+                String disposition = ObjC.javaString((MemorySegment) ObjC.call(headers,
+                        "objectForKey:", ObjC.nsString("Content-Disposition")));
+                attachment = disposition.toLowerCase(java.util.Locale.ROOT).contains("attachment");
+            }
+            boolean showable = ObjC.callBool(response, "canShowMIMEType");
+            if (w != null && (attachment || !showable)) {
+                MemorySegment urlString = ObjC.call0(ObjC.call0(urlResponse, "URL"), "absoluteString");
+                MemorySegment url = (MemorySegment) ObjC.sendAddress(1).invoke(
+                        ObjC.cls("NSURL"), ObjC.sel("URLWithString:"), urlString);
+                if (url != null && url.address() != 0) {
+                    MemorySegment request = (MemorySegment) ObjC.sendAddress(1).invoke(
+                            ObjC.cls("NSURLRequest"), ObjC.sel("requestWithURL:"), url);
+                    beginDownload(w, request);
+                }
+                invokeBlock(decisionHandler, 0L); // cancel navigation, explicit transfer below
+            } else {
+                invokeBlock(decisionHandler, 1L); // WKNavigationResponsePolicyAllow
+            }
+        } catch (Throwable failure) {
+            invokeBlock(decisionHandler, 0L);
+        }
     }
 
     /** WKUIDelegate file-upload panel: <input type="file"> support. */

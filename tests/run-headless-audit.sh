@@ -84,6 +84,10 @@ grep -q 'decidePolicyForSOAuthorizationLoadWithCurrentPolicy' src/ui/wk/FFMWKWeb
 grep -q 'web ? 3L : 1L' src/ui/wk/FFMWKWebView.java || {
   echo "FAIL: native app-link suppression policy missing" >&2; exit 1;
 }
+# Navigation responses must explicitly download attachments/unknown MIME.
+grep -q 'decidePolicyForNavigationResponse' src/ui/wk/FFMWKWebView.java || {
+  echo "FAIL: navigation-response download policy missing" >&2; exit 1;
+}
 # Sized OAuth popups need a real configured WKWebView/opener and deferred
 # NSWindow presentation; plain popups may use managed tabs.
 grep -q 'showPopupWindow' src/ui/wk/FFMWKWebView.java || {
