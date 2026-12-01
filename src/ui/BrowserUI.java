@@ -173,12 +173,13 @@ public class BrowserUI {
 
     private TabManager  tabManager;
     private ProxyServer proxyServer;
-    private NewWindowOpener newWindowAction = (url, x, y) -> {};
+    private NewWindowOpener newWindowAction = (url, x, y, incognito) -> {};
     private Runnable quitAction = () -> {};
     private Runnable beforeWindowCloseAction = () -> {};
     private Runnable windowClosedAction = () -> {};
     private Runnable settingsChangedAction = () -> {};
     private boolean restoreSessionOnOpen;
+    private boolean privateWindow;
     private boolean suppressSessionSaveOnClose;
     private String  initialTabUrl;
     private int     initialWindowX = -1;
@@ -299,7 +300,8 @@ public class BrowserUI {
                      Runnable quitAction, Runnable beforeWindowCloseAction,
                      Runnable windowClosedAction, Runnable settingsChangedAction,
                      boolean restoreSession,
-                     String initialTabUrl, int initialX, int initialY) {
+                     String initialTabUrl, int initialX, int initialY,
+                     boolean incognito) {
         settings = sharedSettings;
         bookmarks = sharedBookmarks;
         history = sharedHistory;
@@ -313,6 +315,7 @@ public class BrowserUI {
         this.windowClosedAction = windowClosedAction;
         this.settingsChangedAction = settingsChangedAction == null ? () -> {} : settingsChangedAction;
         this.restoreSessionOnOpen = restoreSession;
+        this.privateWindow = incognito;
         sidebarMode  = settings.isSidebar();
         int sidebarPercent = settings.getSidebarPercent();
         sidebarWeights = new int[]{sidebarPercent, 100 - sidebarPercent};
@@ -520,7 +523,7 @@ public class BrowserUI {
             tabManager.createTab("New Tab", initialTabUrl);
             return;
         }
-        if (restoreSessionOnOpen && settings.isRestoreSessionEnabled()) {
+        if (!privateWindow && restoreSessionOnOpen && settings.isRestoreSessionEnabled()) {
             List<String> urls = settings.getSessionUrls();
             if (!urls.isEmpty()) {
                 for (String url : urls) {
@@ -535,7 +538,7 @@ public class BrowserUI {
     }
 
     private void saveSession() {
-        if (suppressSessionSaveOnClose || settings == null || tabManager == null) return;
+        if (privateWindow || suppressSessionSaveOnClose || settings == null || tabManager == null) return;
         if (settings.isRestoreSessionEnabled()) {
             settings.setSession(tabManager.getOpenUrls(), tabManager.getActiveIndex(),
                     tabManager.getPinnedIndexes());
@@ -551,6 +554,8 @@ public class BrowserUI {
                 tabManager.toggleTabPinned(tabManager.getTabs().get(index));
         }
     }
+
+    boolean isPrivateWindow() { return privateWindow; }
 
     java.util.List<String> sessionUrls() {
         return tabManager == null ? java.util.List.of() : tabManager.getOpenUrls();
@@ -659,7 +664,7 @@ public class BrowserUI {
         bookmarks = null;
         history = null;
         downloads.clear();
-        newWindowAction = (url, x, y) -> {};
+        newWindowAction = (url, x, y, incognito) -> {};
         quitAction = () -> {};
         beforeWindowCloseAction = () -> {};
         windowClosedAction = () -> {};
@@ -1824,7 +1829,7 @@ public class BrowserUI {
     private void detachTabToNewWindow(TabManager.TabData tab, int displayX, int displayY) {
         if (tab == null || tabManager == null) return;
         String url = tabManager.detachTab(tab);
-        if (url != null) newWindowAction.openWindow(url, displayX, displayY);
+        if (url != null) newWindowAction.openWindow(url, displayX, displayY, privateWindow);
     }
 
     /** Paints the insertion indicator on tab canvases while a drag is live. */
@@ -2567,7 +2572,8 @@ public class BrowserUI {
     }
 
     public void recordHistory(String title, String url) {
-        if (history != null && (settings == null || settings.isHistoryEnabled())) history.record(title, url);
+        if (!privateWindow && history != null && (settings == null || settings.isHistoryEnabled()))
+            history.record(title, url);
     }
 
     public void attachPageContextMenu(RigelBrowser browser) {
@@ -2610,7 +2616,9 @@ public class BrowserUI {
         fileHeader.setText("File");
         Menu file = new Menu(shell, SWT.DROP_DOWN);
         fileHeader.setMenu(file);
-        addMenuItem(file, "New Window", SWT.MOD1 | 'N', () -> newWindowAction.openWindow(null, -1, -1));
+        addMenuItem(file, "New Window", SWT.MOD1 | 'N', () -> newWindowAction.openWindow(null, -1, -1, false));
+        addMenuItem(file, "New Incognito Window", SWT.MOD1 | SWT.SHIFT | 'N',
+                () -> newWindowAction.openWindow(null, -1, -1, true));
         addMenuItem(file, "New Tab", SWT.MOD1 | 'T', () -> tabManager.createTab("New Tab", "rigel://home"));
         addMenuItem(file, "Open File...", SWT.MOD1 | 'O', this::openFile);
         addMenuItem(file, "Save Page As...", SWT.MOD1 | 'S', this::savePageAs);
@@ -4328,7 +4336,9 @@ public class BrowserUI {
         boolean handled = true;
 
         if (key(e, 'n') && !shift) {
-            newWindowAction.openWindow(null, -1, -1);
+            newWindowAction.openWindow(null, -1, -1, false);
+        } else if (key(e, 'n') && shift) {
+            newWindowAction.openWindow(null, -1, -1, true);
         } else if (key(e, 't')) {
             if (shift) tabManager.reopenClosedTab();
             else       tabManager.createTab("New Tab", "rigel://home");
@@ -4413,7 +4423,7 @@ public class BrowserUI {
     private String windowTitle() {
         String title = currentTitle();
         if (title == null || title.isBlank() || "New Tab".equals(title)) return "Rigel";
-        return trimMiddle(title, 72) + " — Rigel";
+        return trimMiddle(title, 72) + (privateWindow ? " — Incognito" : " — Rigel");
     }
 
     private void presentStatus(String message) {
@@ -5804,7 +5814,7 @@ public class BrowserUI {
      */
     @FunctionalInterface
     public interface NewWindowOpener {
-        void openWindow(String initialUrl, int x, int y);
+        void openWindow(String initialUrl, int x, int y, boolean incognito);
     }
 
     /**

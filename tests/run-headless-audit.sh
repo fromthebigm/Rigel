@@ -132,6 +132,10 @@ grep -q 'loadProgressPaintQueued' src/ui/BrowserUI.java || { echo "FAIL: progres
 grep -q 'byte\[\] buffer = new byte\[128 \* 1024\]' src/proxy/LoopbackSocks5Server.java || {
   echo "FAIL: proxy tunnel buffer optimization missing" >&2; exit 1;
 }
+# Incognito must use a separate nonpersistent store and stay out of history/session.
+grep -q 'nonPersistentDataStore' src/ui/wk/FFMWKWebView.java || { echo "FAIL: incognito store missing" >&2; exit 1; }
+grep -q 'if (!privateWindow && restoreSessionOnOpen' src/ui/BrowserUI.java || { echo "FAIL: incognito restores normal session" >&2; exit 1; }
+grep -q 'if (!privateWindow && history != null' src/ui/BrowserUI.java || { echo "FAIL: incognito records history" >&2; exit 1; }
 # Identity must be Google Chrome for the menu bar/Dock name, and the launcher
 # must run through java — no Rigel.app executable bundle.
 grep -q 'Google Chrome' src/RigelApp.java || { echo "FAIL: Rigel identity is not Google Chrome" >&2; exit 1; }

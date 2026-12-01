@@ -1506,11 +1506,16 @@ public class TabManager {
         container.setLayout(new FillLayout());
 
         RigelBrowser browser;
+        RigelBrowser.configureIncognito(ui.isPrivateWindow());
         try {
-            browser = new RigelBrowser(container, SWT.NO_BACKGROUND);
-        } catch (Throwable constructionFailure) {
-            container.dispose();
-            throw constructionFailure;
+            try {
+                browser = new RigelBrowser(container, SWT.NO_BACKGROUND);
+            } catch (Throwable constructionFailure) {
+                container.dispose();
+                throw constructionFailure;
+            }
+        } finally {
+            RigelBrowser.configureIncognito(false);
         }
         installDocumentScripts(browser);
 
@@ -1572,11 +1577,16 @@ public class TabManager {
         container.setLayout(new FillLayout());
 
         RigelBrowser browser;
+        RigelBrowser.configureIncognito(ui.isPrivateWindow());
         try {
-            browser = new RigelBrowser(container, SWT.NO_BACKGROUND);
-        } catch (Throwable constructionFailure) {
-            container.dispose();
-            throw constructionFailure;
+            try {
+                browser = new RigelBrowser(container, SWT.NO_BACKGROUND);
+            } catch (Throwable constructionFailure) {
+                container.dispose();
+                throw constructionFailure;
+            }
+        } finally {
+            RigelBrowser.configureIncognito(false);
         }
         installDocumentScripts(browser);
         TabData tab = new TabData(container, browser, title, url);

@@ -35,6 +35,9 @@ public final class FFMWKWebView {
     private static volatile int proxyMode = 0;
     private static volatile String proxyHost;
     private static volatile boolean proxyConfigured;
+    private static final java.util.concurrent.atomic.AtomicBoolean INCOGNITO_MODE =
+            new java.util.concurrent.atomic.AtomicBoolean();
+    private static volatile MemorySegment incognitoStore;
 
     private FFMWKWebView() {}
 
@@ -46,6 +49,7 @@ public final class FFMWKWebView {
         MemorySegment parent;
         MemorySegment window;
         boolean popup;
+        boolean incognito;
         Events events;
         volatile boolean destroyed;
         volatile int normalizeAv1, contentBlocking;
@@ -85,6 +89,37 @@ public final class FFMWKWebView {
         } catch (Throwable t) { return 0; }
     }
 
+    public static void configureIncognito(boolean enabled) { INCOGNITO_MODE.set(enabled); }
+    public static boolean INCOGNITO_MODE_FOR_BROWSER() { return INCOGNITO_MODE.get(); }
+
+    private static synchronized MemorySegment incognitoDataStore() {
+        if (incognitoStore == null) {
+            try {
+                incognitoStore = (MemorySegment) ObjC.sendAddress(0).invoke(
+                        ObjC.cls("WKWebsiteDataStore"), ObjC.sel("nonPersistentDataStore"));
+                ObjC.callVoid(incognitoStore, "retain");
+            } catch (Throwable failure) { throw new RuntimeException(failure); }
+        }
+        return incognitoStore;
+    }
+
+    /** Close the last incognito window only after its views are destroyed. */
+    public static synchronized void clearIncognitoStore() {
+        for (WebView view : HANDLES.values()) if (view.incognito && !view.destroyed) return;
+        for (WebView popup : POPUPS.values().toArray(new WebView[0])) {
+            if (popup.incognito && !popup.destroyed) {
+                deferDestroyPopup(popup);
+                org.eclipse.swt.widgets.Display.getDefault().asyncExec(
+                        FFMWKWebView::clearIncognitoStore);
+                return;
+            }
+        }
+        if (incognitoStore != null) {
+            releaseOwned(incognitoStore);
+            incognitoStore = null;
+        }
+    }
+
     public static void setProxyPort(int port) { proxyPort = port; proxyConfigured = true; }
     public static void setProxy(int port, int mode) { setProxyForAllViews(proxyHost, port, mode); }
     public static void setProxyHost(String host) { proxyHost = host; }
@@ -114,6 +149,7 @@ public final class FFMWKWebView {
         w.parent = MemorySegment.ofAddress(parentView);
         w.normalizeAv1 = (flags & 1) != 0 ? 1 : 0;
         w.contentBlocking = (flags & 2) != 0 ? 1 : 0;
+        w.incognito = INCOGNITO_MODE.get();
         if (!proxyConfigured) { proxyPort = port; proxyMode = mode; }
         int effectivePort = (int) proxyPort;
         int effectiveMode = proxyMode;
@@ -125,8 +161,9 @@ public final class FFMWKWebView {
             DelegateRegistry.BY_CONTROLLER.put(w.controller.address(), w);
 
             w.configuration = ObjC.allocInit(ObjC.cls("WKWebViewConfiguration"));
-            MemorySegment dataStore = (MemorySegment) ObjC.sendAddress(0).invoke(
-                    ObjC.cls("WKWebsiteDataStore"), ObjC.sel("defaultDataStore"));
+            MemorySegment dataStore = w.incognito ? incognitoDataStore()
+                    : (MemorySegment) ObjC.sendAddress(0).invoke(
+                            ObjC.cls("WKWebsiteDataStore"), ObjC.sel("defaultDataStore"));
             ObjC.callVoid(w.configuration, "setWebsiteDataStore:", dataStore);
             w.dataStore = dataStore;
             configureProxy(dataStore, effectivePort, effectiveMode);
@@ -1124,6 +1161,7 @@ public final class FFMWKWebView {
                 // AppKit re-entry inside the UIDelegate call stack.
                 WebView popup = new WebView();
                 popup.popup = true;
+                popup.incognito = parent != null && parent.incognito;
                 popup.token = parent == null ? 0 : parent.token;
                 popup.controller = ObjC.allocInit(delegateClass());
                 DelegateRegistry.BY_CONTROLLER.put(popup.controller.address(), popup);

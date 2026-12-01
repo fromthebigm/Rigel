@@ -86,7 +86,7 @@ public final class BrowserApplication {
                 }
             }
             if (startUrl != null) {
-                openWindow(true, startUrl, -1, -1);
+                openWindow(true, startUrl, -1, -1, false);
             } else {
                 openWindow(true);
             }
@@ -99,10 +99,16 @@ public final class BrowserApplication {
                 } catch (NumberFormatException ignored) {}
             }
             scheduleCookieAutosave();
+            if (System.getenv("RIGEL_INCOGNITO_SMOKE") != null && !windows.isEmpty()) {
+                settings.setRestoreSessionEnabled(true);
+                openWindow(false, "https://private.example/", -1, -1, true);
+                windows.get(windows.size() - 1).recordHistory("Private", "https://private.example/");
+                display.timerExec(500, this::quit);
+            }
             if (System.getenv("RIGEL_MULTI_WINDOW_SMOKE") != null && !windows.isEmpty()) {
                 settings.setRestoreSessionEnabled(true);
                 BrowserUI initial = windows.get(0);
-                openWindow(false, "about:blank", -1, -1);
+                openWindow(false, "about:blank", -1, -1, false);
                 windows.get(windows.size() - 1).toggleActiveTabPinned();
                 display.timerExec(500, () -> {
                     if (initial.getShell() != null && !initial.getShell().isDisposed())
@@ -178,6 +184,7 @@ public final class BrowserApplication {
             org.eclipse.swt.widgets.Shell activeShell = display.getActiveShell();
             boolean anyActive = false;
             for (BrowserUI window : windows) {
+                if (window.isPrivateWindow()) continue;
                 boolean active = window.getShell() == activeShell;
                 anyActive |= active;
                 states.add(new SessionRestore.WindowState(window.sessionUrls(),
@@ -306,10 +313,10 @@ public final class BrowserApplication {
     }
 
     private void openWindow(boolean restoreSession) {
-        openWindow(restoreSession, null, -1, -1);
+        openWindow(restoreSession, null, -1, -1, false);
     }
 
-    private void openWindow(boolean restoreSession, String initialUrl, int x, int y) {
+    private void openWindow(boolean restoreSession, String initialUrl, int x, int y, boolean incognito) {
         if (quitting || display.isDisposed()) return;
         BrowserUI window = new BrowserUI();
         windows.add(window);
@@ -332,7 +339,7 @@ public final class BrowserApplication {
                     // window to this list before the old (possibly now empty)
                     // window finishes closing, or the run loop could see an
                     // empty window list and quit mid-drag.
-                    (url, px, py) -> openWindow(false, url, px, py),
+                    (url, px, py, privateWindow) -> openWindow(false, url, px, py, privateWindow),
                     this::quit,
                     () -> {
                         flushCookiesBeforeWindowClose();
@@ -340,11 +347,13 @@ public final class BrowserApplication {
                     },
                     () -> {
                         windows.remove(window);
+                        if (incognito && windows.stream().noneMatch(BrowserUI::isPrivateWindow))
+                            RigelBrowser.clearIncognitoDataStore();
                         if (windows.isEmpty()) armQuitWatchdog();
                     },
                     this::broadcastSharedSettings,
                     restoreSession,
-                    initialUrl, x, y);
+                    initialUrl, x, y, incognito);
         } catch (Throwable failure) {
             windows.remove(window);
             // The shell may already exist even when open() blew up partway

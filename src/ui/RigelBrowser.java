@@ -97,6 +97,15 @@ public final class RigelBrowser extends Composite {
     private String currentTitle = "";
     private boolean contentProcessReloadPending;
     private boolean lastEditActionNative;
+    private final boolean incognito = ui.wk.FFMWKWebView.INCOGNITO_MODE_FOR_BROWSER();
+    public static void configureIncognito(boolean enabled) {
+        ui.wk.FFMWKWebView.configureIncognito(enabled);
+    }
+
+    public boolean isIncognito() { return incognito; }
+
+    public static void clearIncognitoDataStore() { ui.wk.FFMWKWebView.clearIncognitoStore(); }
+
     public RigelBrowser(Composite parent, int style) {
         super(parent, style);
         setLayout(new FillLayout());
