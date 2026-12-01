@@ -408,6 +408,30 @@ public final class FFMWKWebView {
         } catch (Throwable ignored) {}
     }
 
+    /** Native-first edit action, guarded before every selector call. */
+    public static int nativeEditAction(long handle, int action) {
+        String[] names = {"undo:", "redo:", "cut:", "copy:", "paste:", "selectAll:", "delete:"};
+        if (action < 0 || action >= names.length) return 0;
+        try {
+            MemorySegment view = get(handle).view;
+            if (!ObjC.callBool(view, "respondsToSelector:", ObjC.sel(names[action]))) return 0;
+            ObjC.callVoid(view, names[action]);
+            return 1;
+        } catch (Throwable ignored) { return 0; }
+    }
+
+    /** Test-only current native cursor name; no page/cookie content exposed. */
+    public static String cursorForTesting() {
+        if (System.getenv("RIGEL_WK_LIFECYCLE_TEST") == null) return "";
+        try {
+            MemorySegment current = ObjC.call0(ObjC.cls("NSCursor"), "currentCursor");
+            if (ObjC.callBool(current, "isEqual:", ObjC.call0(ObjC.cls("NSCursor"), "IBeamCursor"))) return "ibeam";
+            if (ObjC.callBool(current, "isEqual:", ObjC.call0(ObjC.cls("NSCursor"), "pointingHandCursor"))) return "hand";
+            if (ObjC.callBool(current, "isEqual:", ObjC.call0(ObjC.cls("NSCursor"), "arrowCursor"))) return "arrow";
+        } catch (Throwable ignored) {}
+        return "other";
+    }
+
     public static int editAction(long handle, int action) {
         // Never send NSResponder edit selectors to WKWebView from a bare java
         // process: an unimplemented selector raises an ObjC NSException that
@@ -962,10 +986,8 @@ public final class FFMWKWebView {
                             MethodType.methodType(boolean.class, MemorySegment.class, MemorySegment.class, MemorySegment.class)),
                     FunctionDescriptor.of(ValueLayout.JAVA_BOOLEAN, ValueLayout.ADDRESS,
                             ValueLayout.ADDRESS, ValueLayout.ADDRESS), "B@:@");
-            ObjC.addMethod(c, "resetCursorRects",
-                    ObjC.staticHandle(FFMWKWebView.class, "noOp",
-                            MethodType.methodType(void.class, MemorySegment.class, MemorySegment.class)),
-                    FunctionDescriptor.ofVoid(ValueLayout.ADDRESS, ValueLayout.ADDRESS), "v@:");
+            // Do NOT override resetCursorRects: WKWebView/AppKit must update
+            // I-beam, link-hand and other native cursors from content hit-tests.
             ObjC.registerClass(c);
             return c;
         }

@@ -34,12 +34,14 @@ if grep -RIn --exclude-dir=build --exclude-dir=classes --exclude-dir=target --ex
   echo "FAIL: unguarded native edit selector" >&2
   exit 1
 fi
-# The global key filter must not intercept edit shortcuts (that made Cmd+V a
-# no-op and forced the macOS Paste pill).
-if sed -n '/private void handleGlobalKey/,/^    }/p' src/ui/BrowserUI.java | grep -q 'performEditAction(RigelBrowser.EditAction.'; then
-  echo "FAIL: global key filter intercepts edit shortcuts" >&2
-  exit 1
-fi
+# Global edit shortcuts are allowed only through the native-first dispatcher;
+# the unified clipboard path remains its fallback, never an ObjC abort path.
+grep -q 'wkWebView.performNativeEditAction' src/ui/RigelBrowser.java || {
+  echo "FAIL: global edit keys are not native-first" >&2; exit 1;
+}
+grep -q 'ClipboardSupport.paste(getDisplay(), this)' src/ui/RigelBrowser.java || {
+  echo "FAIL: native edit fallback missing" >&2; exit 1;
+}
 # Shutdown must not synchronously fetch cookies on the UI thread or defer WK
 # disposal to a later tick. Native transient blocks must not use GLOBAL.
 if sed -n '/} finally {/,/CookieBridge.markShuttingDown/p' src/ui/BrowserApplication.java | grep -q 'saveCookies()'; then
@@ -86,11 +88,18 @@ grep -q 'return popup.view' src/ui/wk/FFMWKWebView.java || {
 if sed -n '/private static void downloadDecideDestination/,/private static boolean showAskBeforeDownloadDialog/p' src/ui/wk/FFMWKWebView.java | grep -q 'catch (Throwable ignored)'; then
   echo "FAIL: download destination exception can leave completion uncalled" >&2; exit 1;
 fi
+# Native cursor adaptation must not be disabled by a no-op override.
+if grep -q 'ObjC.addMethod(c, "resetCursorRects"' src/ui/wk/FFMWKWebView.java; then
+  echo "FAIL: native cursor reset is overridden" >&2; exit 1;
+fi
+grep -q 'performNativeEditAction' src/ui/RigelBrowser.java || {
+  echo "FAIL: native-first edit actions missing" >&2; exit 1;
+}
 # Complete edit shortcut family must not fall through on WK.
-grep -q 'active.selectAllContent()' src/ui/BrowserUI.java || { echo "FAIL: Cmd+A fallback missing" >&2; exit 1; }
-grep -q 'active.undoOrRedo(shift)' src/ui/BrowserUI.java || { echo "FAIL: undo/redo fallback missing" >&2; exit 1; }
+grep -q 'RigelBrowser.EditAction.SELECT_ALL' src/ui/BrowserUI.java || { echo "FAIL: Cmd+A dispatch missing" >&2; exit 1; }
+grep -q 'RigelBrowser.EditAction.REDO' src/ui/BrowserUI.java || { echo "FAIL: undo/redo dispatch missing" >&2; exit 1; }
 # Native editing and tab-drag ownership guards.
-grep -q 'ClipboardSupport.paste(shell.getDisplay(), active)' src/ui/BrowserUI.java || {
+grep -q 'ClipboardSupport.paste(getDisplay(), this)' src/ui/RigelBrowser.java || {
   echo "FAIL: unified WK text/image paste path missing" >&2; exit 1;
 }
 grep -q 'rigelClipboardImageData' src/ui/wk/FFMWKWebView.java || {

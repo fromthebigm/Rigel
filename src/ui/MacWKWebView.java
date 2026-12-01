@@ -314,6 +314,11 @@ final class MacWKWebView extends Composite {
         return usable() && bridge().rigel_wk_edit_action(handle, action) != 0;
     }
 
+    boolean performNativeEditAction(int action) {
+        return usable() && ui.wk.FFMWKWebView.nativeEditAction(
+                handle == null ? 0L : Pointer.nativeValue(handle), action) != 0;
+    }
+
     void setDownloadOptions(String directory, boolean askBeforeDownload) {
         if (usable()) bridge().rigel_wk_set_download_options(handle,
                 directory == null ? "" : directory, askBeforeDownload ? 1 : 0);

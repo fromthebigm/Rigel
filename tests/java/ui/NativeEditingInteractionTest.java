@@ -59,12 +59,12 @@ public final class NativeEditingInteractionTest {
 
             browser.execute("document.getElementById('field').value='AB';"
                     + "document.getElementById('field').setSelectionRange(0,1);");
-            require(browser.copySelectionToClipboard(false), "text copy rejected");
+            require(browser.performEditAction(RigelBrowser.EditAction.COPY), "text copy rejected");
             pump(display, 300);
             require("A".equals(ClipboardSupport.readText(display)), "selected text copy failed");
             browser.execute("document.getElementById('field').value='AB';"
                     + "document.getElementById('field').setSelectionRange(1,2);");
-            require(browser.copySelectionToClipboard(true), "text cut rejected");
+            require(browser.performEditAction(RigelBrowser.EditAction.CUT), "text cut rejected");
             pump(display, 300);
             require("B".equals(ClipboardSupport.readText(display)), "selected text cut clipboard failed");
             browser.evaluateAsync("return document.getElementById('field').value;",
@@ -72,11 +72,26 @@ public final class NativeEditingInteractionTest {
             pump(display, 200);
             require("A".equals(value[0]), "cut did not delete selected text: " + value[0]);
 
+            browser.setText("<!doctype html><iframe srcdoc='<textarea id=\"inner\">AB</textarea>'></iframe>", true);
+            pump(display, 400);
+            browser.execute("document.querySelector('iframe').contentDocument.getElementById('inner').focus();");
+            require(browser.performEditAction(RigelBrowser.EditAction.SELECT_ALL), "iframe Select All rejected");
+            require(browser.performEditAction(RigelBrowser.EditAction.COPY), "iframe copy rejected");
+            pump(display, 250);
+            require("AB".equals(ClipboardSupport.readText(display)), "iframe selection copy failed");
+            clipboard.setContents(new Object[]{"C"}, new Transfer[]{TextTransfer.getInstance()});
+            require(browser.performEditAction(RigelBrowser.EditAction.PASTE), "iframe paste rejected");
+            pump(display, 250);
+            browser.evaluateAsync("return document.querySelector('iframe').contentDocument.getElementById('inner').value;",
+                    (result, error) -> value[0] = String.valueOf(result));
+            pump(display, 200);
+            require("C".equals(value[0]), "iframe paste did not replace selection: " + value[0]);
+
             browser.setText("<!doctype html><div id='editor' contenteditable='true'>AB</div>", true);
             pump(display, 300);
             browser.execute("document.getElementById('editor').focus();");
-            require(browser.selectAllContent(), "Select All rejected");
-            require(browser.copySelectionToClipboard(false), "Select All copy rejected");
+            require(browser.performEditAction(RigelBrowser.EditAction.SELECT_ALL), "Select All rejected");
+            require(browser.performEditAction(RigelBrowser.EditAction.COPY), "Select All copy rejected");
             pump(display, 250);
             require("AB".equals(ClipboardSupport.readText(display)), "Select All did not select contenteditable text");
             require(browser.pastePlainText("C"), "contentreplacement paste failed");
@@ -122,9 +137,56 @@ public final class NativeEditingInteractionTest {
                     (result, error) -> value[0] = String.valueOf(result));
             pump(display, 250);
             require("1".equals(value[0]), "contenteditable image insertion failed: " + value[0]);
-            System.out.println("Native editing passed: text copy/cut + native image copy/paste File + contenteditable insertion");
+            System.out.println("Last edit action native=" + browser.lastEditActionWasNativeForTesting());
+            browser.setText("<!doctype html><input id='field' value='text' "
+                    + "style='position:absolute;left:20px;top:20px;width:220px;height:42px'>"
+                    + "<a href='https://example.com' style='position:absolute;left:20px;top:100px'>Link</a>", true);
+            pump(display, 400);
+            shell.forceActive(); browser.setFocus();
+            postMouseMoved(display, browser.toDisplay(30, 30));
+            pump(display, 400);
+            String textCursor = ui.wk.FFMWKWebView.cursorForTesting();
+            System.out.println("Cursor over input=" + textCursor);
+            require("ibeam".equals(textCursor), "input did not produce native I-beam cursor: " + textCursor);
+            postMouseMoved(display, browser.toDisplay(30, 110));
+            pump(display, 400);
+            String linkCursor = ui.wk.FFMWKWebView.cursorForTesting();
+            System.out.println("Cursor over link=" + linkCursor);
+            require("hand".equals(linkCursor), "link did not produce native pointing-hand cursor: " + linkCursor);
+            System.out.println("Native editing passed: text copy/cut + native image copy/paste File + contenteditable insertion + native cursors");
         } finally {
             clipboard.dispose(); shell.dispose(); display.dispose();
+        }
+    }
+
+    private static void postMouseMoved(Display display, org.eclipse.swt.graphics.Point point) {
+        try {
+            java.lang.foreign.Arena arena = java.lang.foreign.Arena.ofShared();
+            java.lang.foreign.Linker linker = java.lang.foreign.Linker.nativeLinker();
+            java.lang.foreign.SymbolLookup cg = java.lang.foreign.SymbolLookup.libraryLookup(
+                    "/System/Library/Frameworks/CoreGraphics.framework/CoreGraphics", arena);
+            java.lang.foreign.SymbolLookup cf = java.lang.foreign.SymbolLookup.libraryLookup(
+                    "/System/Library/Frameworks/CoreFoundation.framework/CoreFoundation", arena);
+            java.lang.foreign.MemoryLayout pointLayout = java.lang.foreign.MemoryLayout.structLayout(
+                    java.lang.foreign.ValueLayout.JAVA_DOUBLE, java.lang.foreign.ValueLayout.JAVA_DOUBLE);
+            var create = linker.downcallHandle(cg.find("CGEventCreateMouseEvent").orElseThrow(),
+                    java.lang.foreign.FunctionDescriptor.of(java.lang.foreign.ValueLayout.ADDRESS,
+                            java.lang.foreign.ValueLayout.ADDRESS, java.lang.foreign.ValueLayout.JAVA_INT,
+                            pointLayout, java.lang.foreign.ValueLayout.JAVA_INT));
+            var post = linker.downcallHandle(cg.find("CGEventPost").orElseThrow(),
+                    java.lang.foreign.FunctionDescriptor.ofVoid(java.lang.foreign.ValueLayout.JAVA_INT,
+                            java.lang.foreign.ValueLayout.ADDRESS));
+            var release = linker.downcallHandle(cf.find("CFRelease").orElseThrow(),
+                    java.lang.foreign.FunctionDescriptor.ofVoid(java.lang.foreign.ValueLayout.ADDRESS));
+            java.lang.foreign.MemorySegment position = arena.allocate(pointLayout);
+            position.set(java.lang.foreign.ValueLayout.JAVA_DOUBLE, 0, point.x);
+            position.set(java.lang.foreign.ValueLayout.JAVA_DOUBLE, 8, point.y);
+            java.lang.foreign.MemorySegment event = (java.lang.foreign.MemorySegment)
+                    create.invoke(java.lang.foreign.MemorySegment.NULL, 5, position, 0);
+            post.invoke(0, event);
+            release.invoke(event);
+        } catch (Throwable failure) {
+            throw new AssertionError("could not post native mouse movement", failure);
         }
     }
 

@@ -2854,11 +2854,7 @@ public class BrowserUI {
 
         RigelBrowser active = tabManager == null ? null : tabManager.getActiveBrowser();
         if (active == null || active.isDisposed()) return;
-        active.setFocus();
-        if (action == RigelBrowser.EditAction.PASTE) ClipboardSupport.paste(shell.getDisplay(), active);
-        else if (action == RigelBrowser.EditAction.COPY) active.copySelectionToClipboard(false);
-        else if (action == RigelBrowser.EditAction.CUT) active.copySelectionToClipboard(true);
-        else active.performEditAction(action);
+        active.performEditAction(action);
     }
 
     private boolean performTextEditAction(Control focus, RigelBrowser.EditAction action) {
@@ -4289,7 +4285,7 @@ public class BrowserUI {
             if (!(focus instanceof Text)) {
                 RigelBrowser active = tabManager.getActiveBrowser();
                 if (active != null && !active.isDisposed()) {
-                    active.setFocus(); active.selectAllContent();
+                    active.performEditAction(RigelBrowser.EditAction.SELECT_ALL);
                 }
                 e.doit = false; return;
             }
@@ -4299,7 +4295,8 @@ public class BrowserUI {
             if (!(focus instanceof Text)) {
                 RigelBrowser active = tabManager.getActiveBrowser();
                 if (active != null && !active.isDisposed()) {
-                    active.setFocus(); active.undoOrRedo(shift);
+                    active.performEditAction(shift
+                            ? RigelBrowser.EditAction.REDO : RigelBrowser.EditAction.UNDO);
                 }
                 e.doit = false; return;
             }
@@ -4310,8 +4307,8 @@ public class BrowserUI {
             if (!(focus instanceof Text)) {
                 RigelBrowser active = tabManager.getActiveBrowser();
                 if (active != null && !active.isDisposed()) {
-                    active.setFocus();
-                    active.copySelectionToClipboard(key(e, 'x'));
+                    active.performEditAction(key(e, 'x')
+                            ? RigelBrowser.EditAction.CUT : RigelBrowser.EditAction.COPY);
                 }
                 e.doit = false;
                 return;
@@ -4322,8 +4319,7 @@ public class BrowserUI {
             if (!(focus instanceof Text)) {
                 RigelBrowser active = tabManager.getActiveBrowser();
                 if (active != null && !active.isDisposed()) {
-                    active.setFocus();
-                    ClipboardSupport.paste(shell.getDisplay(), active);
+                    active.performEditAction(RigelBrowser.EditAction.PASTE);
                 }
                 e.doit = false;
                 return;

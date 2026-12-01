@@ -96,6 +96,7 @@ public final class RigelBrowser extends Composite {
     private String currentUrl = "about:blank";
     private String currentTitle = "";
     private boolean contentProcessReloadPending;
+    private boolean lastEditActionNative;
     public RigelBrowser(Composite parent, int style) {
         super(parent, style);
         setLayout(new FillLayout());
@@ -292,13 +293,22 @@ public final class RigelBrowser extends Composite {
 
     public boolean performEditAction(EditAction action) {
         if (action == null || isDisposed()) return false;
+        lastEditActionNative = false;
+        if (backend == Backend.WKWEBVIEW && wkWebView.performNativeEditAction(action.nativeCode)) {
+            lastEditActionNative = true;
+            return true;
+        }
+        // Fallback only when the native responder cannot perform the action.
+        if (action == EditAction.COPY) return copySelectionToClipboard(false);
+        if (action == EditAction.CUT) return copySelectionToClipboard(true);
+        if (action == EditAction.PASTE) return ClipboardSupport.paste(getDisplay(), this);
         if (action == EditAction.SELECT_ALL) return selectAllContent();
         if (action == EditAction.UNDO) return undoOrRedo(false);
         if (action == EditAction.REDO) return undoOrRedo(true);
-        // Never route edit actions through the JNA/ObjC selector bridge from a
-        // bare java process (an unimplemented selector aborts the JVM).
         return execute("try{document.execCommand('" + action.command + "');}catch(e){}");
     }
+
+    boolean lastEditActionWasNativeForTesting() { return lastEditActionNative; }
 
     /** Select the focused field's value, contenteditable contents, or document. */
     public boolean selectAllContent() {

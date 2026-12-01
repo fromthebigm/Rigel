@@ -15,6 +15,6 @@ trap 'rm -rf "$OUT"' EXIT
 "$ROOT/jdk/Contents/Home/bin/java" -cp "$OUT:$ROOT/build/classes" ui.wk.DownloadSafetyTest
 "$ROOT/jdk/Contents/Home/bin/java" -cp "$OUT:$ROOT/build/classes" ui.SessionRestoreTest
 for test in ui.TabReorderModelTest ui.AddressInputTest ui.WindowChromeInteractionTest ui.NativeEditingInteractionTest; do
-  "$ROOT/jdk/Contents/Home/bin/java" -XstartOnFirstThread --enable-native-access=ALL-UNNAMED \
+  RIGEL_WK_LIFECYCLE_TEST=1 "$ROOT/jdk/Contents/Home/bin/java" -XstartOnFirstThread --enable-native-access=ALL-UNNAMED \
     -cp "$OUT:$ROOT/build/classes:$ROOT/lib/*" "$test"
 done
