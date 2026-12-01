@@ -977,6 +977,12 @@ public final class FFMWKWebView {
                             ValueLayout.ADDRESS, ValueLayout.ADDRESS, ValueLayout.ADDRESS,
                             ValueLayout.ADDRESS, ValueLayout.ADDRESS),
                     "v@:@@@@@");
+            ObjC.addMethod(c, "_webView:decidePolicyForSOAuthorizationLoadWithCurrentPolicy:forExtension:completionHandler:",
+                    ObjC.staticHandle(FFMWKWebView.class, "soAuthorizationIgnore",
+                            MethodType.methodType(void.class, MemorySegment.class, MemorySegment.class,
+                                    long.class, MemorySegment.class, MemorySegment.class)),
+                    FunctionDescriptor.ofVoid(ValueLayout.ADDRESS, ValueLayout.ADDRESS,
+                            ValueLayout.JAVA_LONG, ValueLayout.ADDRESS, ValueLayout.ADDRESS), "v@:q@@");
             ObjC.addMethod(c, "requestMediaCapturePermissionForOrigin:decisionBlock:",
                     ObjC.staticHandle(FFMWKWebView.class, "requestMediaCapture",
                             MethodType.methodType(void.class, MemorySegment.class, MemorySegment.class,
@@ -1077,21 +1083,36 @@ public final class FFMWKWebView {
                                      MemorySegment action, MemorySegment decisionBlock) {
         WebView w = owner(self);
         boolean allow = true;
+        String urlString = "";
         if (w != null && w.events != null) {
             MemorySegment req = (MemorySegment) ObjC.call0(action, "request");
             MemorySegment url = (MemorySegment) ObjC.call0(req, "URL");
-            allow = w.events.policy(w.token, ObjC.javaString(
-                    (MemorySegment) ObjC.call0(url, "absoluteString")));
+            urlString = ObjC.javaString((MemorySegment) ObjC.call0(url, "absoluteString"));
+            allow = w.events.policy(w.token, urlString);
         }
-        // Call the decision block with WKNavigationActionPolicyAllow=1 / Cancel=0.
+        String lower = urlString.toLowerCase(java.util.Locale.ROOT);
+        boolean blockedAppScheme = lower.startsWith("music:") || lower.startsWith("itms:")
+                || lower.startsWith("itmss:") || lower.startsWith("itms-apps:");
+        boolean web = lower.startsWith("http://") || lower.startsWith("https://");
+        // Match the legacy native bridge: normal web navigation stays in the
+        // browser without trying native app links; Apple app schemes cancel.
+        long policy = !allow || blockedAppScheme ? 0L : (web ? 3L : 1L);
         try {
             MemorySegment invokePtr = ObjC.blockInvoke(decisionBlock);
             MethodHandle invoke = ObjC.LINKER.downcallHandle(invokePtr,
                     FunctionDescriptor.ofVoid(ValueLayout.ADDRESS, ValueLayout.JAVA_LONG));
-            invoke.invoke(decisionBlock, allow ? 1L : 0L);
+            invoke.invoke(decisionBlock, policy);
         } catch (Throwable t) {
             System.err.println("[rigel] decision handler invoke failed: " + t);
         }
+    }
+
+    /** AppSSO must resume the normal web OAuth request instead of presenting
+     *  AuthKit's unusable native sheet from an anonymous Java host. */
+    public static void soAuthorizationIgnore(MemorySegment self, MemorySegment cmd,
+                                              long currentPolicy, MemorySegment extension,
+                                              MemorySegment completionHandler) {
+        invokeBlock(completionHandler, 1L); // _WKSOAuthorizationLoadPolicyIgnore
     }
 
 

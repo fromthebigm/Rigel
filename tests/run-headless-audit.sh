@@ -77,6 +77,13 @@ grep -q 'display.timerExec(1_400, addressSuggestionHideTimer)' src/ui/BrowserUI.
 grep -q 'OMNIBOX_RANKER.execute' src/ui/BrowserUI.java || {
   echo "FAIL: omnibox ranking moved back onto UI thread" >&2; exit 1;
 }
+# AppSSO must resume web OAuth instead of an unusable native AuthKit sheet.
+grep -q 'decidePolicyForSOAuthorizationLoadWithCurrentPolicy' src/ui/wk/FFMWKWebView.java || {
+  echo "FAIL: AppSSO ignore policy missing" >&2; exit 1;
+}
+grep -q 'web ? 3L : 1L' src/ui/wk/FFMWKWebView.java || {
+  echo "FAIL: native app-link suppression policy missing" >&2; exit 1;
+}
 # Sized OAuth popups need a real configured WKWebView/opener and deferred
 # NSWindow presentation; plain popups may use managed tabs.
 grep -q 'showPopupWindow' src/ui/wk/FFMWKWebView.java || {
