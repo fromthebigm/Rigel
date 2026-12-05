@@ -147,6 +147,13 @@ grep -q 'byte\[\] buffer = new byte\[128 \* 1024\]' src/proxy/LoopbackSocks5Serv
 grep -q 'nonPersistentDataStore' src/ui/wk/FFMWKWebView.java || { echo "FAIL: incognito store missing" >&2; exit 1; }
 grep -q 'if (!privateWindow && restoreSessionOnOpen' src/ui/BrowserUI.java || { echo "FAIL: incognito restores normal session" >&2; exit 1; }
 grep -q 'if (!privateWindow && history != null' src/ui/BrowserUI.java || { echo "FAIL: incognito records history" >&2; exit 1; }
+# Capture protection must cover utility and native popup windows.
+grep -q 'MacWindowCaptureProtection.install(dialog)' src/ui/BrowserUI.java || {
+  echo "FAIL: utility dialog capture protection missing" >&2; exit 1;
+}
+grep -q 'MacWindowCaptureProtection.protectNativeWindow' src/ui/wk/FFMWKWebView.java || {
+  echo "FAIL: native popup capture protection missing" >&2; exit 1;
+}
 # Identity must be Google Chrome for the menu bar/Dock name, and the launcher
 # must run through java — no Rigel.app executable bundle.
 grep -q 'Google Chrome' src/RigelApp.java || { echo "FAIL: Rigel identity is not Google Chrome" >&2; exit 1; }

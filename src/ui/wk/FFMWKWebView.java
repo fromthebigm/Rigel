@@ -1,6 +1,7 @@
 package ui.wk;
 
 import ui.objc.ObjC;
+import ui.MacWindowCaptureProtection;
 import java.lang.foreign.*;
 import java.lang.invoke.MethodHandle;
 import java.lang.invoke.MethodHandles;
@@ -236,6 +237,8 @@ public final class FFMWKWebView {
             ObjC.callVoidBool(w.view, "setAllowsBackForwardNavigationGestures:", true);
             ObjC.callVoidBool(w.view, "setAllowsMagnification:", true);
             ObjC.callVoid(w.parent, "addSubview:", w.view);
+            if (ObjC.callBool(w.view, "respondsToSelector:", ObjC.sel("resetCursorRects")))
+                ObjC.callVoid(w.view, "resetCursorRects");
             if (System.getProperty("rigel.ffm.diag") != null) {
                 System.out.println("[ffm] script handler responds="
                     + ObjC.callBool(w.controller, "respondsToSelector:",
@@ -355,6 +358,11 @@ public final class FFMWKWebView {
             setFrame.invoke(get(handle).view, ObjC.sel("setFrame:"),
                     ObjC.rect(scope, x, y, w, h));
         } catch (Throwable ignored) {}
+        try {
+            MemorySegment view = get(handle).view;
+            if (ObjC.callBool(view, "respondsToSelector:", ObjC.sel("resetCursorRects")))
+                ObjC.callVoid(view, "resetCursorRects");
+        } catch (Throwable ignored) {}
     }
 
     public static void setTransparent(long handle, int transparent) {
@@ -397,6 +405,8 @@ public final class FFMWKWebView {
             ObjC.callVoid(window, "makeFirstResponder:", w);
         else
             ObjC.callVoid(w, "becomeFirstResponder");
+        if (ObjC.callBool(w, "respondsToSelector:", ObjC.sel("resetCursorRects")))
+            ObjC.callVoid(w, "resetCursorRects");
     }
 
     /** Best-effort: ask AppKit/WebKit to hide the macOS "Paste / ⌘V" pill on a
@@ -908,7 +918,7 @@ public final class FFMWKWebView {
 
     // ── delegate class / registrations ──────────────────────────────────
 
-    private static final class DelegateClassHolder {
+    static final class DelegateClassHolder {
         static final MemorySegment CLASS = build();
         static MemorySegment build() {
             MemorySegment c = ObjC.createClass("RigelJavaWKDelegate", "NSObject");
@@ -1044,6 +1054,18 @@ public final class FFMWKWebView {
                             MethodType.methodType(boolean.class, MemorySegment.class, MemorySegment.class, MemorySegment.class)),
                     FunctionDescriptor.of(ValueLayout.JAVA_BOOLEAN, ValueLayout.ADDRESS,
                             ValueLayout.ADDRESS, ValueLayout.ADDRESS), "B@:@");
+            ObjC.addMethod(c, "mouseMoved:",
+                    ObjC.staticHandle(FFMWKWebView.class, "forwardMouseEvent",
+                            MethodType.methodType(void.class, MemorySegment.class, MemorySegment.class, MemorySegment.class)),
+                    FunctionDescriptor.ofVoid(ValueLayout.ADDRESS, ValueLayout.ADDRESS, ValueLayout.ADDRESS), "v@:@");
+            ObjC.addMethod(c, "mouseEntered:",
+                    ObjC.staticHandle(FFMWKWebView.class, "forwardMouseEvent",
+                            MethodType.methodType(void.class, MemorySegment.class, MemorySegment.class, MemorySegment.class)),
+                    FunctionDescriptor.ofVoid(ValueLayout.ADDRESS, ValueLayout.ADDRESS, ValueLayout.ADDRESS), "v@:@");
+            ObjC.addMethod(c, "mouseExited:",
+                    ObjC.staticHandle(FFMWKWebView.class, "forwardMouseEvent",
+                            MethodType.methodType(void.class, MemorySegment.class, MemorySegment.class, MemorySegment.class)),
+                    FunctionDescriptor.ofVoid(ValueLayout.ADDRESS, ValueLayout.ADDRESS, ValueLayout.ADDRESS), "v@:@");
             // Do NOT override resetCursorRects: WKWebView/AppKit must update
             // I-beam, link-hand and other native cursors from content hit-tests.
             ObjC.registerClass(c);
@@ -1051,8 +1073,94 @@ public final class FFMWKWebView {
         }
     }
 
+    /** Forward the event to WKWebView's native implementation, then refresh
+     *  AppKit cursor hit regions so hand/I-beam updates are not left stale. */
+    public static void forwardMouseEvent(MemorySegment self, MemorySegment cmd,
+                                         MemorySegment event) {
+        try {
+            MemoryLayout layout = MemoryLayout.structLayout(ValueLayout.ADDRESS, ValueLayout.ADDRESS);
+            MemorySegment superData = ObjC.GLOBAL.allocate(layout);
+            superData.set(ValueLayout.ADDRESS, 0, self);
+            superData.set(ValueLayout.ADDRESS, 8, ObjC.cls("WKWebView"));
+            MemorySegment msgSuper = SymbolLookup.libraryLookup(
+                    "/usr/lib/libobjc.A.dylib", ObjC.GLOBAL).find("objc_msgSendSuper").orElseThrow();
+            ObjC.LINKER.downcallHandle(msgSuper,
+                    FunctionDescriptor.ofVoid(ValueLayout.ADDRESS, ValueLayout.ADDRESS, ValueLayout.ADDRESS))
+                    .invoke(superData, cmd, event);
+            if (ObjC.callBool(self, "respondsToSelector:", ObjC.sel("resetCursorRects")))
+                ObjC.callVoid(self, "resetCursorRects");
+            updateCursorFromWebKit(self, event);
+        } catch (Throwable failure) {
+        }
+    }
+
+    private static final MemoryLayout CURSOR_POINT = MemoryLayout.structLayout(
+            ValueLayout.JAVA_DOUBLE, ValueLayout.JAVA_DOUBLE);
+    private static long lastCursorEventNanos;
+    private static boolean cursorUpdateInFlight;
+
+    private static void updateCursorFromWebKit(MemorySegment view, MemorySegment event) {
+        long now = System.nanoTime();
+        if (cursorUpdateInFlight || now - lastCursorEventNanos < 50_000_000L) return;
+        lastCursorEventNanos = now;
+        cursorUpdateInFlight = true;
+        try {
+            MethodHandle location = ObjC.LINKER.downcallHandle(ObjC.MSG_SEND,
+                    FunctionDescriptor.of(CURSOR_POINT, ValueLayout.ADDRESS, ValueLayout.ADDRESS));
+            MemorySegment point = (MemorySegment) location.invoke(ObjC.GLOBAL, event, ObjC.sel("locationInWindow"));
+            MethodHandle frameHandle = ObjC.LINKER.downcallHandle(ObjC.MSG_SEND,
+                    FunctionDescriptor.of(ObjC.CGRect, ValueLayout.ADDRESS, ValueLayout.ADDRESS));
+            MemorySegment frame = (MemorySegment) frameHandle.invoke(ObjC.GLOBAL, view, ObjC.sel("frame"));
+            double xValue = point.get(ValueLayout.JAVA_DOUBLE, 0) - frame.get(ValueLayout.JAVA_DOUBLE, 0);
+            double yValue = frame.get(ValueLayout.JAVA_DOUBLE, 24)
+                    - point.get(ValueLayout.JAVA_DOUBLE, 8) - frame.get(ValueLayout.JAVA_DOUBLE, 8);
+            String x = String.format(java.util.Locale.US, "%.3f", xValue);
+            String y = String.format(java.util.Locale.US, "%.3f", yValue);
+            String js = "(function(){var e=document.elementFromPoint(" + x + "," + y + ");"
+                    + "return e?getComputedStyle(e).cursor+'|'+e.tagName+'|'+e.isContentEditable+'|'+e.type:'default';})()";
+            MemorySegment block = ObjC.transientBlock(
+                    ObjC.staticHandle(FFMWKWebView.class, "cursorComputed",
+                            MethodType.methodType(void.class, MemorySegment.class, MemorySegment.class, MemorySegment.class)),
+                    FunctionDescriptor.ofVoid(ValueLayout.ADDRESS, ValueLayout.ADDRESS, ValueLayout.ADDRESS));
+            ObjC.callVoid(view, "evaluateJavaScript:completionHandler:", ObjC.nsString(js), block);
+        } catch (Throwable failure) {
+            cursorUpdateInFlight = false;
+        }
+    }
+
+    public static void cursorComputed(MemorySegment block, MemorySegment result, MemorySegment error) {
+        try {
+            String raw = ObjC.javaString(result).toLowerCase(java.util.Locale.ROOT);
+            String[] parts = raw.split("\\|");
+            String cursor = parts.length > 0 ? parts[0] : "default";
+            String tag = parts.length > 1 ? parts[1] : "";
+            boolean editable = parts.length > 2 && "true".equals(parts[2]);
+            if ("auto".equals(cursor) || "default".equals(cursor)) {
+                if (editable || "input".equals(tag) || "textarea".equals(tag)) cursor = "text";
+                else if ("a".equals(tag) || "button".equals(tag) || "select".equals(tag)) cursor = "pointer";
+            }
+            String selector = switch (cursor) {
+                case "pointer" -> "pointingHandCursor";
+                case "text" -> "IBeamCursor";
+                case "crosshair" -> "crosshairCursor";
+                case "move", "grab", "grabbing" -> "closedHandCursor";
+                case "wait", "progress" -> "waitCursor";
+                case "not-allowed" -> "operationNotAllowedCursor";
+                case "zoom-in" -> "zoomInCursor";
+                case "zoom-out" -> "zoomOutCursor";
+                default -> "arrowCursor";
+            };
+            MemorySegment nsCursor = ObjC.call0(ObjC.cls("NSCursor"), selector);
+            ObjC.callVoid(nsCursor, "set");
+        } catch (Throwable ignored) {
+        } finally {
+            cursorUpdateInFlight = false;
+            ObjC.closeBlockSoon(block);
+        }
+    }
+
     private static void installDelegates() { delegatesInstalled = true; }
-    private static MemorySegment delegateClass() { return DelegateClassHolder.CLASS; }
+    static MemorySegment delegateClass() { return DelegateClassHolder.CLASS; }
     private static MemorySegment webViewClass() { return WebViewClassHolder.CLASS; }
 
     private static String[] handlerNames() {
@@ -1099,19 +1207,11 @@ public final class FFMWKWebView {
         WebView w = owner(self);
         boolean allow = true;
         String urlString = "";
-        if (w != null && w.events != null) {
-            MemorySegment req = (MemorySegment) ObjC.call0(action, "request");
-            MemorySegment url = (MemorySegment) ObjC.call0(req, "URL");
-            urlString = ObjC.javaString((MemorySegment) ObjC.call0(url, "absoluteString"));
-            allow = w.events.policy(w.token, urlString);
-        }
-        String lower = urlString.toLowerCase(java.util.Locale.ROOT);
-        boolean blockedAppScheme = lower.startsWith("music:") || lower.startsWith("itms:")
-                || lower.startsWith("itmss:") || lower.startsWith("itms-apps:");
-        boolean web = lower.startsWith("http://") || lower.startsWith("https://");
-        // Match the legacy native bridge: normal web navigation stays in the
-        // browser without trying native app links; Apple app schemes cancel.
-        long policy = !allow || blockedAppScheme ? 0L : (web ? 3L : 1L);
+        MemorySegment req = (MemorySegment) ObjC.call0(action, "request");
+        MemorySegment url = (MemorySegment) ObjC.call0(req, "URL");
+        urlString = ObjC.javaString((MemorySegment) ObjC.call0(url, "absoluteString"));
+        if (w != null && w.events != null) allow = w.events.policy(w.token, urlString);
+        long policy = navigationPolicyForURL(urlString, allow);
         try {
             MemorySegment invokePtr = ObjC.blockInvoke(decisionBlock);
             MethodHandle invoke = ObjC.LINKER.downcallHandle(invokePtr,
@@ -1120,6 +1220,16 @@ public final class FFMWKWebView {
         } catch (Throwable t) {
             System.err.println("[rigel] decision handler invoke failed: " + t);
         }
+    }
+
+    static long navigationPolicyForURL(String urlString, boolean allow) {
+        String lower = urlString == null ? "" : urlString.toLowerCase(java.util.Locale.ROOT);
+        boolean blockedAppScheme = lower.startsWith("music:") || lower.startsWith("itms:")
+                || lower.startsWith("itmss:") || lower.startsWith("itms-apps:");
+        boolean web = lower.startsWith("http://") || lower.startsWith("https://");
+        // Match the legacy native bridge: normal web navigation stays in the
+        // browser without trying native app links; Apple app schemes cancel.
+        return !allow || blockedAppScheme ? 0L : (web ? 3L : 1L);
     }
 
     /** AppSSO must resume the normal web OAuth request instead of presenting
@@ -1323,6 +1433,8 @@ public final class FFMWKWebView {
             ObjC.callVoid(content, "addSubview:", popup.view);
             ObjC.callVoid(popup.window, "center");
             ObjC.callVoid(popup.window, "makeKeyAndOrderFront:", MemorySegment.NULL);
+            MacWindowCaptureProtection.protectNativeWindow(popup.window.address(),
+                    ObjC.callLong(popup.window, "windowNumber"));
         } catch (Throwable failure) {
             deferDestroyPopup(popup);
         }

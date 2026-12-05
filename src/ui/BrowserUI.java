@@ -5540,6 +5540,7 @@ public class BrowserUI {
 
     private void openDialogCentered(Shell dialog) {
         if (dialog == null || dialog.isDisposed()) return;
+        MacWindowCaptureProtection.protectSoon(dialog);
         dialog.layout(true, true);
         Rectangle area = shell != null && !shell.isDisposed()
                 ? shell.getMonitor().getClientArea()
@@ -5558,6 +5559,7 @@ public class BrowserUI {
 
     private void trackUtilityShell(Shell dialog) {
         if (dialog == null || dialog.isDisposed()) return;
+        MacWindowCaptureProtection.install(dialog);
         utilityShells.add(dialog);
         dialog.addDisposeListener(e -> utilityShells.remove(dialog));
     }

@@ -30,7 +30,8 @@ public final class OmniboxInteractionTest {
             address.setFocus();
             address.setText("chat");
             address.setSelection(4);
-            pump(display, 80);
+            pumpUntil(display, address::isFocusControl, 2_000);
+            require(address.isFocusControl(), "address field did not gain initial focus");
             List<OmniboxSuggestions.Result> results = OmniboxSuggestions.rank("chat", items(), 8);
             popup.show("chat", "Google", results);
             pump(display, 120);
@@ -112,6 +113,15 @@ public final class OmniboxInteractionTest {
                 new OmniboxSuggestions.Item("ChatGPT bookmark", "https://chatgpt.com/c/123", 30, true),
                 new OmniboxSuggestions.Item("Google", "https://www.google.com/", 40, false),
                 new OmniboxSuggestions.Item("Nothing", "https://unrelated.example/", 50, false));
+    }
+
+    private static void pumpUntil(Display display, java.util.function.BooleanSupplier condition,
+                                  long timeoutMs) throws InterruptedException {
+        long end = System.nanoTime() + timeoutMs * 1_000_000L;
+        while (!condition.getAsBoolean() && System.nanoTime() < end) {
+            while (display.readAndDispatch()) {}
+            Thread.sleep(5);
+        }
     }
 
     private static void pump(Display display, long millis) throws InterruptedException {

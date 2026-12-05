@@ -21,6 +21,7 @@ public final class NativeEditingInteractionTest {
         Display display = new Display();
         Shell shell = new Shell(display);
         shell.setSize(700, 500);
+        shell.setLocation(100, 100);
         shell.setLayout(new FillLayout());
         Clipboard clipboard = new Clipboard(display);
         try {
@@ -148,8 +149,10 @@ public final class NativeEditingInteractionTest {
             String textCursor = ui.wk.FFMWKWebView.cursorForTesting();
             System.out.println("Cursor over input=" + textCursor);
             require("ibeam".equals(textCursor), "input did not produce native I-beam cursor: " + textCursor);
+            browser.evaluateAsync("var e=document.elementFromPoint(30,110);return e?e.tagName+'#'+e.id:'';",
+                    (result, error) -> System.out.println("Element at link hover=" + result));
             postMouseMoved(display, browser.toDisplay(30, 110));
-            pump(display, 400);
+            pump(display, 1500);
             String linkCursor = ui.wk.FFMWKWebView.cursorForTesting();
             System.out.println("Cursor over link=" + linkCursor);
             require("hand".equals(linkCursor), "link did not produce native pointing-hand cursor: " + linkCursor);

@@ -30,7 +30,7 @@ import java.util.concurrent.Executors;
  * WebKit windows. A short transition burst catches native fullscreen windows
  * as they are created.
  */
-final class MacWindowCaptureProtection {
+public final class MacWindowCaptureProtection {
     private static final String INSTALLED_KEY = "rigel.captureProtectionInstalled";
     private static final String GENERATION_KEY = "rigel.captureProtectionGeneration";
     private static final String DISCOVERY_INTERVAL_KEY = "rigel.captureDiscoveryInterval";
@@ -276,6 +276,17 @@ final class MacWindowCaptureProtection {
             // the bounded transition retries will discover its replacement.
         }
         return found;
+    }
+
+    /** Native popup/utility windows that do not have an SWT Shell wrapper. */
+    public static boolean protectNativeWindow(long window, long windowNumber) {
+        if (captureRelaxed()) return false;
+        return protectWindowOnce(window, windowNumber);
+    }
+
+    /** Test-only protection map state for a native window number. */
+    static boolean isProtectedForTesting(long windowNumber) {
+        return PROTECTED_WINDOWS.containsKey(windowNumber) || PENDING_WINDOWS.containsKey(windowNumber);
     }
 
     private static boolean protectWindowOnce(long window, long windowNumber) {
